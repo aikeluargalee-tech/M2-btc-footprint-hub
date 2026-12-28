@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <title>M2 — BTC Footprint Hub</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230ea5e9'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-size='14' font-family='Arial' font-weight='bold' fill='%230b0f17'%3EM2%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="badge-m2">M2</span>
+      <div>
+        <h1>BTC Footprint Hub <span class="badge badge-accent">V1.0</span></h1>
+        <p class="subtitle">NEUTRAL EXECUTED ORDER-FLOW · BINANCE VISION SPOT BTCUSDT · ZERO JUDGEMENT WORDS</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <label class="ctrl">TF
+        <select id="sel-tf">
+          <option value="1m">1m</option>
+          <option value="5m" selected>5m</option>
+          <option value="15m">15m</option>
+        </select>
+      </label>
+      <label class="ctrl">Tick ($)
+        <select id="sel-tick">
+          <option value="5">$5</option>
+          <option value="10" selected>$10</option>
+          <option value="25">$25</option>
+        </select>
+      </label>
+      <label class="ctrl">Bars
+        <select id="sel-bars">
+          <option value="4">4</option>
+          <option value="6" selected>6</option>
+          <option value="8">8</option>
+        </select>
+      </label>
+      <button id="btn-copy" class="btn btn-secondary" type="button">Copy Footprint Packet</button>
+      <button id="btn-refresh" class="btn btn-primary" type="button">Refresh</button>
+    </div>
+
+    <div class="clocks mono">
+      <div id="clock-utc">— UTC</div>
+      <div id="clock-sgt" class="muted">— SGT</div>
+    </div>
+  </header>
+
+  <section class="health-bar mono">
+    <div class="pills">
+      <span id="pill-transport" class="badge">—</span>
+      <span id="pill-coverage" class="badge badge-neutral">—</span>
+      <span id="pill-trades">Trades: 0</span>
+      <span id="pill-age">Last age: —</span>
+      <span id="pill-archive">Archived 5m today (UTC): 0</span>
+    </div>
+    <span id="pill-pack" class="badge badge-accent">Pack #—</span>
+  </section>
+
+  <main class="content">
+    <section class="panel">
+      <h2>Footprint Ladders (Bid Exec × Ask Exec)</h2>
+      <div id="ladder-grid" class="ladder-grid"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Stacked Imbalances (Current Window)</h2>
+      <ul id="stack-list" class="stack-list mono"></ul>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

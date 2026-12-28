@@ -1,0 +1,22 @@
+# Local runtime archives & state (never commit)
+data/footprint_5m/
+data/*.db*
+
+# Secrets & env
+.env
+.env.*
+
+# Python build/cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# OS noise
+.DS_Store
+Thumbs.db

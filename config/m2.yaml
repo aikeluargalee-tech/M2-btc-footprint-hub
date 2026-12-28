@@ -1,0 +1,33 @@
+# M2 — BTC Footprint Hub Configuration (Neutral Order-Flow Telemetry)
+service:
+  name: "M2 BTC Footprint Hub"
+  version: "1.0.0"
+  symbol: "BTCUSDT"
+  vendor: "BINANCE_VISION_SPOT"
+  timezone_internal: "UTC"
+  timezone_display: ["UTC", "SGT (UTC+8)"]
+
+feeds:
+  ws_urls:
+    - "wss://data-stream.binance.vision/ws/btcusdt@aggTrade"
+    - "wss://stream.binance.com:9443/ws/btcusdt@aggTrade"
+  rest_bases:
+    - "https://data-api.binance.vision"
+    - "https://api.binance.com"
+  http_timeout_seconds: 8.0
+  backfill_minutes: 35
+  max_rest_pages: 25
+  rest_poll_seconds: 5.0
+  buffer_retention_minutes: 90
+
+footprint:
+  default_ticks:
+    "1m": 5.0
+    "5m": 10.0
+    "15m": 25.0
+  imbalance_ratio: 3.0
+  min_level_btc: 0.25
+  stack_min_levels: 3
+
+storage:
+  archive_dir: "data/footprint_5m"

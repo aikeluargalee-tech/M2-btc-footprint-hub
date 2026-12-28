@@ -2,6 +2,9 @@
 
 Home Footprint Platform: standalone, zero-API-key, strictly neutral real-time **Binance Spot `BTCUSDT` Footprint** hub built on a single **`1m` `$5`-bucket rollup engine** powering **`1m`, `5m`, `15m`, `30m`, and `1H`**.
 
+- **Architecture Paper:** [docs/PAPER.md](docs/PAPER.md)
+- **Owner Notes & Reminders:** [docs/OWNER_NOTES.md](docs/OWNER_NOTES.md)
+
 ## Quick Start
 
 ```powershell

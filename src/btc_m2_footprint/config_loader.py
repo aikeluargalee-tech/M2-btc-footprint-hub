@@ -14,7 +14,7 @@ def project_root() -> Path:
 
 class ServiceCfg(BaseModel):
     name: str = "M2 BTC Footprint Hub"
-    version: str = "1.0.0"
+    version: str = "1.1.0"
     symbol: str = "BTCUSDT"
     vendor: str = "BINANCE_VISION_SPOT"
     timezone_internal: str = "UTC"
@@ -39,14 +39,18 @@ class FeedsCfg(BaseModel):
 
 
 class FootprintCfg(BaseModel):
-    default_ticks: dict[str, float] = Field(default_factory=lambda: {"1m": 5.0, "5m": 10.0, "15m": 25.0})
+    base_tick_usd: float = 5.0
+    default_ticks: dict[str, float] = Field(
+        default_factory=lambda: {"1m": 5.0, "5m": 10.0, "15m": 25.0, "30m": 25.0, "1h": 50.0}
+    )
     imbalance_ratio: float = 3.0
     min_level_btc: float = 0.25
     stack_min_levels: int = 3
+    thin_bin_max_btc: float = 0.05
 
 
 class StorageCfg(BaseModel):
-    archive_dir: str = "data/footprint_5m"
+    archive_dir: str = "data/footprint_1m"
 
 
 class M2Config(BaseModel):

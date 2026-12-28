@@ -1,7 +1,7 @@
-# M2 — BTC Footprint Hub Configuration (Neutral Order-Flow Telemetry)
+# M2 — BTC Footprint Hub Configuration V1.1 (1m $5-Bucket Rollup Engine)
 service:
   name: "M2 BTC Footprint Hub"
-  version: "1.0.0"
+  version: "1.1.0"
   symbol: "BTCUSDT"
   vendor: "BINANCE_VISION_SPOT"
   timezone_internal: "UTC"
@@ -21,13 +21,17 @@ feeds:
   buffer_retention_minutes: 90
 
 footprint:
+  base_tick_usd: 5.0
   default_ticks:
     "1m": 5.0
     "5m": 10.0
     "15m": 25.0
+    "30m": 25.0
+    "1h": 50.0
   imbalance_ratio: 3.0
   min_level_btc: 0.25
   stack_min_levels: 3
+  thin_bin_max_btc: 0.05
 
 storage:
-  archive_dir: "data/footprint_5m"
+  archive_dir: "data/footprint_1m"

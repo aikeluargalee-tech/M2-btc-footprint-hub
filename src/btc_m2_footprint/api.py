@@ -1,20 +1,24 @@
-"""FastAPI HTTP/WebSocket server for M2 BTC Footprint Hub."""
+"""FastAPI HTTP/WebSocket server for M2 BTC Footprint Hub V1.1."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from btc_m2_footprint.collector import FootprintCollector
 from btc_m2_footprint.config_loader import M2Config, load_config
+from btc_m2_footprint.engine import validate_tick_multiple
 from btc_m2_footprint.models import FootprintEnvelope, HealthStatus, TimeframeType
 from btc_m2_footprint.packet import render_footprint_packet
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def create_app(cfg: M2Config | None = None, offline: bool = False, start_collector: bool = True) -> FastAPI:
@@ -53,11 +57,18 @@ def create_app(cfg: M2Config | None = None, offline: bool = False, start_collect
         if start_collector:
             await collector.stop()
 
-    app = FastAPI(title="M2 BTC Footprint Hub", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="M2 BTC Footprint Hub", version="1.1.0", lifespan=lifespan)
     app.state.collector = collector
 
     if web_dir.exists():
         app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")
+
+    def _validate_tick(tick: float | None) -> None:
+        if tick is not None:
+            try:
+                validate_tick_multiple(tick, m2_cfg.footprint.base_tick_usd)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> Any:
@@ -74,7 +85,24 @@ def create_app(cfg: M2Config | None = None, offline: bool = False, start_collect
         bars: int = Query(12, ge=1, le=60),
         tick: float | None = Query(None, gt=0.0, le=500.0),
     ) -> FootprintEnvelope:
+        _validate_tick(tick)
         return collector.snapshot_envelope(timeframe=tf, bars_limit=bars, tick_width_usd=tick, increment_pack=False)
+
+    @app.get("/api/archive/dates")
+    async def get_archive_dates() -> dict[str, Any]:
+        return {"dates": collector.archive.list_dates(), "archive_dir": str(collector.archive.archive_dir)}
+
+    @app.get("/api/archive", response_model=FootprintEnvelope)
+    async def get_archive(
+        date: str = Query(..., description="UTC date YYYY-MM-DD"),
+        tf: TimeframeType = Query("5m"),
+        bars: int = Query(48, ge=1, le=288),
+        tick: float | None = Query(None, gt=0.0, le=500.0),
+    ) -> FootprintEnvelope:
+        if not _DATE_RE.match(date):
+            raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD (UTC)")
+        _validate_tick(tick)
+        return collector.archive_envelope(date_utc=date, timeframe=tf, bars_limit=bars, tick_width_usd=tick)
 
     @app.get("/api/packet")
     async def get_packet(
@@ -83,6 +111,7 @@ def create_app(cfg: M2Config | None = None, offline: bool = False, start_collect
         tick: float | None = Query(None, gt=0.0, le=500.0),
         format: str = Query("md", pattern="^(md|json)$"),
     ) -> Any:
+        _validate_tick(tick)
         env = collector.snapshot_envelope(timeframe=tf, bars_limit=bars, tick_width_usd=tick, increment_pack=True)
         hlth = collector.health()
         md = render_footprint_packet(env, hlth)

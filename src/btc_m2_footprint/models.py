@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 neutral models for M2 BTC Footprint Hub."""
+"""Strict Pydantic v2 neutral models for M2 BTC Footprint Hub V1.1."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ from pydantic import BaseModel, Field
 
 TransportState = Literal["LIVE_WS", "REST_POLL", "PARTIAL_CAPPED", "RECONNECTING", "STALE", "OFFLINE", "STATIC_SNAPSHOT"]
 BarState = Literal["CLOSED", "FORMING"]
+CoverageState = Literal["COMPLETE", "PARTIAL"]
+ImbalanceScope = Literal["primary", "attenuated_two_way"]
 DominanceFlag = Literal["none", "ask_dominant", "bid_dominant"]
-TimeframeType = Literal["1m", "5m", "15m"]
+TimeframeType = Literal["1m", "5m", "15m", "30m", "1h"]
 
 
 class DualTimestamp(BaseModel):
@@ -25,6 +27,28 @@ class AggTrade(BaseModel):
     qty_btc: float
     ts_ms: int
     maker_is_bid: bool  # True -> executed against resting bid (bid_exec_btc); False -> lifted resting ask (ask_exec_btc)
+
+
+class BaseMinuteBucket(BaseModel):
+    """Canonical 1-minute base Footprint record at $5 resolution (additive building block)."""
+
+    open_ms: int
+    close_ms: int
+    open_utc: str
+    open_sgt: str
+    base_tick_usd: float = 5.0
+    open_usd: float
+    high_usd: float
+    low_usd: float
+    close_usd: float
+    trade_count: int
+    bid_exec_btc: float
+    ask_exec_btc: float
+    delta_btc: float
+    delta_min_btc: float
+    delta_max_btc: float
+    # Key = str(bin_index), value = [bid_exec_btc, ask_exec_btc]
+    bins: dict[str, list[float]] = Field(default_factory=dict)
 
 
 class PriceLevelRow(BaseModel):
@@ -49,6 +73,10 @@ class StackedImbalance(BaseModel):
 class FootprintBar(BaseModel):
     timeframe: TimeframeType
     bar_state: BarState
+    minutes_covered: int = 1
+    expected_minutes: int = 1
+    bar_coverage_state: CoverageState = "COMPLETE"
+    diagonal_imbalance_scope: ImbalanceScope = "primary"
     open_ms: int
     close_ms: int
     open_utc: str
@@ -65,17 +93,24 @@ class FootprintBar(BaseModel):
     ask_exec_btc: float
     delta_btc: float
     delta_pct: float
+    delta_min_btc: float = 0.0
+    delta_max_btc: float = 0.0
+    delta_finish_ratio: float = 0.0
     cumulative_delta_btc: float = 0.0
     trade_count: int
     bpoc_usd: float
     bpoc_btc: float
     bpoc_rel_pos: float  # 0.0 at bar low -> 1.0 at bar high
+    bpoc_concentration_pct: float = 0.0
+    bpoc_shift_usd: float | None = None
+    bpoc_shift_bins: int | None = None
     bar_val_usd: float
     bar_vah_usd: float
     ask_imbalance_count: int
     bid_imbalance_count: int
     max_ask_stack: int
     max_bid_stack: int
+    thin_bins_count: int = 0
     stacked_imbalances: list[StackedImbalance] = Field(default_factory=list)
     unfinished_high: bool
     unfinished_low: bool
@@ -84,17 +119,20 @@ class FootprintBar(BaseModel):
 
 class FootprintEnvelope(BaseModel):
     schema_name: str = "m2_btc_footprint_v1"
-    schema_version: str = "1.0"
+    schema_version: str = "1.1"
     pack_no: int = 0
     symbol: str = "BTCUSDT"
     vendor: str = "BINANCE_VISION_SPOT"
     transport_state: TransportState = "STALE"
     timeframe: TimeframeType = "5m"
+    diagonal_imbalance_scope: ImbalanceScope = "primary"
+    base_tick_usd: float = 5.0
     tick_width_usd: float = 10.0
     imbalance_ratio: float = 3.0
     min_level_btc: float = 0.25
     stack_min_levels: int = 3
     coverage_status: str = "empty"
+    minutes_in_memory: int = 0
     trades_in_window: int = 0
     bar_count: int = 0
     generated_at: DualTimestamp = Field(default_factory=DualTimestamp)
@@ -103,7 +141,7 @@ class FootprintEnvelope(BaseModel):
 
 class HealthStatus(BaseModel):
     service: str = "M2 BTC Footprint Hub"
-    version: str = "1.0.0"
+    version: str = "1.1.0"
     status: Literal["OK", "DEGRADED", "STALE", "OFFLINE"] = "STALE"
     symbol: str = "BTCUSDT"
     vendor: str = "BINANCE_VISION_SPOT"
@@ -114,9 +152,12 @@ class HealthStatus(BaseModel):
     backfill_status: str = "pending"
     backfill_pages_used: int = 0
     buffered_trades: int = 0
+    minutes_in_memory: int = 0
     last_trade_age_seconds: float | None = None
     last_trade_utc: str | None = None
     last_trade_sgt: str | None = None
+    archived_1m_bars_today: int = 0
     archived_5m_bars_today: int = 0
     archive_file_today: str | None = None
+    archive_dates_available: list[str] = Field(default_factory=list)
     checked_at: DualTimestamp = Field(default_factory=DualTimestamp)

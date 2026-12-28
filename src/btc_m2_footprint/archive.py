@@ -1,16 +1,19 @@
-"""UTC date-partitioned JSONL archive for closed 5m Footprint bars."""
+"""UTC date-partitioned JSONL archive for closed 1m $5 base Footprint buckets."""
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
-from btc_m2_footprint.models import FootprintBar
-from btc_m2_footprint.time_utils import utc_date_partition
+from btc_m2_footprint.models import BaseMinuteBucket
+from btc_m2_footprint.time_utils import utc_date_partition, utc_now_ms
+
+_DATE_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
 
 
 class FootprintArchive:
-    """Appends completed CLOSED 5m Footprint bars without duplicates across restarts."""
+    """Persists completed CLOSED 1m $5 BaseMinuteBuckets deduplicated by open_ms."""
 
     def __init__(self, archive_dir: Path) -> None:
         self.archive_dir = archive_dir
@@ -43,39 +46,51 @@ class FootprintArchive:
         self._seen_by_date[date_utc] = seen
         return seen
 
-    def append_closed_bars(self, bars: list[FootprintBar]) -> int:
+    def append_closed_minutes(self, buckets: list[BaseMinuteBucket], now_ms: int | None = None) -> int:
+        ref = utc_now_ms() if now_ms is None else int(now_ms)
         written = 0
-        for bar in bars:
-            if bar.bar_state != "CLOSED" or bar.timeframe != "5m":
-                continue
-            date_utc = utc_date_partition(bar.open_ms)
+        for b in buckets:
+            if b.close_ms > ref:
+                continue  # Never archive forming minute
+            date_utc = utc_date_partition(b.open_ms)
             seen = self._ensure_loaded(date_utc)
-            if bar.open_ms in seen:
+            if b.open_ms in seen:
                 continue
             path = self.file_for_date(date_utc)
             with path.open("a", encoding="utf-8") as fh:
-                fh.write(bar.model_dump_json() + "\n")
-            seen.add(bar.open_ms)
+                fh.write(b.model_dump_json() + "\n")
+            seen.add(b.open_ms)
             written += 1
         return written
 
-    def count_bars_for_date(self, date_utc: str | None = None) -> int:
-        d = date_utc or utc_date_partition()
-        return len(self._ensure_loaded(d))
-
-    def read_bars(self, date_utc: str | None = None) -> list[FootprintBar]:
+    def read_minute_buckets(self, date_utc: str | None = None) -> list[BaseMinuteBucket]:
         d = date_utc or utc_date_partition()
         path = self.file_for_date(d)
         if not path.exists():
             return []
-        out: list[FootprintBar] = []
+        by_open: dict[int, BaseMinuteBucket] = {}
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    out.append(FootprintBar.model_validate_json(line))
+                    mb = BaseMinuteBucket.model_validate_json(line)
+                    by_open[mb.open_ms] = mb
                 except ValueError:
                     continue
-        return out
+        return [by_open[k] for k in sorted(by_open.keys())]
+
+    def count_minutes_for_date(self, date_utc: str | None = None) -> int:
+        d = date_utc or utc_date_partition()
+        return len(self._ensure_loaded(d))
+
+    def list_dates(self) -> list[str]:
+        dates: list[str] = []
+        if not self.archive_dir.exists():
+            return dates
+        for p in self.archive_dir.iterdir():
+            m = _DATE_FILE_RE.match(p.name)
+            if m and p.is_file():
+                dates.append(m.group(1))
+        return sorted(dates, reverse=True)

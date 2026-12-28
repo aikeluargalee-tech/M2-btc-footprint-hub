@@ -37,8 +37,10 @@ jobs:
         run: |
           python -m btc_m2_footprint.static_build --out-dir site
           test -s site/data/footprint_5m.json
+          test -s site/data/footprint_1h.json
           test -s site/data/health.json
           test -s site/data/packet_5m.md
+          test -s site/data/packet_1h.md
 
       - name: Write workflow summary
         run: |

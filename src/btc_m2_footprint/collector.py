@@ -1,4 +1,4 @@
-"""Live WebSocket + REST backfill Footprint collector and standalone library API."""
+"""Live WebSocket + REST backfill Footprint collector using 1m $5 base-bucket rollup (V1.1)."""
 
 from __future__ import annotations
 
@@ -14,32 +14,31 @@ import websockets
 
 from btc_m2_footprint.archive import FootprintArchive
 from btc_m2_footprint.config_loader import M2Config, load_config
-from btc_m2_footprint.engine import aggregate_footprint_bars
+from btc_m2_footprint.engine import (
+    build_base_minute_buckets,
+    imbalance_scope_for_tf,
+    rollup_footprint_bars,
+)
 from btc_m2_footprint.models import (
     AggTrade,
+    BaseMinuteBucket,
     DualTimestamp,
     FootprintEnvelope,
     HealthStatus,
     TimeframeType,
     TransportState,
 )
-from btc_m2_footprint.time_utils import dual_timestamp, to_iso_sgt, to_iso_utc, utc_date_partition, utc_now_ms
+from btc_m2_footprint.time_utils import (
+    dual_timestamp,
+    prev_utc_date_partition,
+    to_iso_sgt,
+    to_iso_utc,
+    utc_date_partition,
+    utc_now_ms,
+)
 
 
-def _parse_binance_rest_trade(raw: dict[str, Any]) -> AggTrade | None:
-    try:
-        return AggTrade(
-            agg_id=int(raw["a"]),
-            price=float(raw["p"]),
-            qty_btc=float(raw["q"]),
-            ts_ms=int(raw["T"]),
-            maker_is_bid=bool(raw["m"]),
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
-def _parse_binance_ws_trade(raw: dict[str, Any]) -> AggTrade | None:
+def _parse_binance_trade(raw: dict[str, Any]) -> AggTrade | None:
     try:
         return AggTrade(
             agg_id=int(raw["a"]),
@@ -72,13 +71,14 @@ def generate_synthetic_trades(anchor_price: float = 49000.0, minutes: int = 35, 
 
 
 class FootprintCollector:
-    """Maintains a deduplicated rolling aggTrade buffer via WS + REST backfill/fallback."""
+    """Streams live aggTrades into compact 1m $5 BaseMinuteBuckets for instant multi-TF rollup."""
 
     def __init__(self, cfg: M2Config, offline: bool = False) -> None:
         self.cfg = cfg
         self.offline = offline
         self.archive = FootprintArchive(cfg.archive_abs_dir)
         self._trades: dict[int, AggTrade] = {}
+        self._minute_buckets: dict[int, BaseMinuteBucket] = {}  # up to 48h in RAM
         self._ws_connected: bool = False
         self._ws_url_active: str | None = None
         self._rest_base_active: str | None = None
@@ -88,6 +88,16 @@ class FootprintCollector:
         self._pack_counter: int = 0
         self._stop_event = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
+
+    def _preload_archive(self, now_ms: int | None = None) -> int:
+        """Load today + yesterday closed 1m $5 buckets into RAM for instant 30m/1h readiness."""
+        ref = utc_now_ms() if now_ms is None else now_ms
+        loaded = 0
+        for date_utc in (prev_utc_date_partition(ref), utc_date_partition(ref)):
+            for mb in self.archive.read_minute_buckets(date_utc):
+                self._minute_buckets[mb.open_ms] = mb
+                loaded += 1
+        return loaded
 
     def _ingest_trades(self, items: list[AggTrade]) -> int:
         added = 0
@@ -99,20 +109,42 @@ class FootprintCollector:
                 self._last_trade_ms = tr.ts_ms
         return added
 
-    def _prune_buffer(self, now_ms: int | None = None) -> None:
+    def _prune_buffers(self, now_ms: int | None = None) -> None:
         ref = utc_now_ms() if now_ms is None else now_ms
-        cutoff = ref - self.cfg.feeds.buffer_retention_minutes * 60 * 1000
+        trade_cutoff = ref - self.cfg.feeds.buffer_retention_minutes * 60 * 1000
         if len(self._trades) > 1000:
-            self._trades = {aid: t for aid, t in self._trades.items() if t.ts_ms >= cutoff}
+            self._trades = {aid: t for aid, t in self._trades.items() if t.ts_ms >= trade_cutoff}
+        min_cutoff = ref - 48 * 3600 * 1000
+        if len(self._minute_buckets) > 2900:
+            self._minute_buckets = {k: v for k, v in self._minute_buckets.items() if k >= min_cutoff}
+
+    def _sync_minute_buckets_from_trades(self, now_ms: int | None = None) -> list[BaseMinuteBucket]:
+        if not self._trades:
+            return []
+        built = build_base_minute_buckets(list(self._trades.values()), base_tick_usd=self.cfg.footprint.base_tick_usd)
+        ref = utc_now_ms() if now_ms is None else now_ms
+        for mb in built:
+            # Prefer freshly computed live bucket if it covers more trades (e.g. during backfill merge)
+            existing = self._minute_buckets.get(mb.open_ms)
+            if existing is None or mb.trade_count >= existing.trade_count or mb.close_ms > ref:
+                self._minute_buckets[mb.open_ms] = mb
+        return built
+
+    def flush_closed_1m_archive(self, now_ms: int | None = None) -> int:
+        ref = utc_now_ms() if now_ms is None else now_ms
+        self._sync_minute_buckets_from_trades(ref)
+        if not self._minute_buckets:
+            return 0
+        return self.archive.append_closed_minutes(list(self._minute_buckets.values()), now_ms=ref)
 
     async def backfill_rest(self, minutes: int | None = None, max_pages: int | None = None) -> str:
-        """Walk backward from latest Binance Vision aggTrades up to max_pages."""
+        """Warm-start last ~35 minutes via Binance Vision REST aggTrades (fast cold start)."""
         if self.offline:
             synth = generate_synthetic_trades(minutes=minutes or self.cfg.feeds.backfill_minutes)
             self._ingest_trades(synth)
             self._backfill_status = "offline_synthetic"
             self._backfill_pages_used = 0
-            self.flush_closed_5m_archive()
+            self.flush_closed_1m_archive()
             return self._backfill_status
 
         target_min = minutes or self.cfg.feeds.backfill_minutes
@@ -126,7 +158,10 @@ class FootprintCollector:
         async with httpx.AsyncClient(timeout=self.cfg.feeds.http_timeout_seconds) as client:
             for base in self.cfg.feeds.rest_bases:
                 try:
-                    r = await client.get(f"{base}/api/v3/aggTrades", params={"symbol": self.cfg.service.symbol, "limit": 1000})
+                    r = await client.get(
+                        f"{base}/api/v3/aggTrades",
+                        params={"symbol": self.cfg.service.symbol, "limit": 1000},
+                    )
                     if r.status_code != 200:
                         continue
                     batch_raw = r.json()
@@ -134,7 +169,7 @@ class FootprintCollector:
                         continue
                     active_base = base
                     self._rest_base_active = base
-                    batch = [t for item in batch_raw if (t := _parse_binance_rest_trade(item)) is not None]
+                    batch = [t for item in batch_raw if (t := _parse_binance_trade(item)) is not None]
                     self._ingest_trades(batch)
                     pages = 1
                     oldest_id = min(t.agg_id for t in batch)
@@ -156,7 +191,7 @@ class FootprintCollector:
                         praw = rp.json()
                         if not isinstance(praw, list) or not praw:
                             break
-                        pbatch = [t for item in praw if (t := _parse_binance_rest_trade(item)) is not None]
+                        pbatch = [t for item in praw if (t := _parse_binance_trade(item)) is not None]
                         if not pbatch:
                             break
                         self._ingest_trades(pbatch)
@@ -176,7 +211,7 @@ class FootprintCollector:
         self._backfill_status = status
         self._backfill_pages_used = pages
         if active_base:
-            self.flush_closed_5m_archive()
+            self.flush_closed_1m_archive()
         return status
 
     async def _ws_loop(self) -> None:
@@ -196,7 +231,7 @@ class FootprintCollector:
                             except asyncio.TimeoutError:
                                 continue
                             data = json.loads(raw_msg)
-                            tr = _parse_binance_ws_trade(data)
+                            tr = _parse_binance_trade(data)
                             if tr is not None:
                                 self._ingest_trades([tr])
                 except Exception:
@@ -221,7 +256,7 @@ class FootprintCollector:
                     )
                 if r.status_code == 200:
                     self._rest_base_active = base
-                    batch = [t for item in r.json() if (t := _parse_binance_rest_trade(item)) is not None]
+                    batch = [t for item in r.json() if (t := _parse_binance_trade(item)) is not None]
                     self._ingest_trades(batch)
             except (httpx.HTTPError, ValueError):
                 pass
@@ -231,26 +266,13 @@ class FootprintCollector:
             await asyncio.sleep(5.0)
             if self._stop_event.is_set():
                 break
-            self._prune_buffer()
-            self.flush_closed_5m_archive()
-
-    def flush_closed_5m_archive(self, now_ms: int | None = None) -> int:
-        if not self._trades:
-            return 0
-        bars_5m = aggregate_footprint_bars(
-            list(self._trades.values()),
-            timeframe="5m",
-            tick_width_usd=float(self.cfg.footprint.default_ticks.get("5m", 10.0)),
-            bars_limit=24,
-            imbalance_ratio=self.cfg.footprint.imbalance_ratio,
-            min_level_btc=self.cfg.footprint.min_level_btc,
-            stack_min_levels=self.cfg.footprint.stack_min_levels,
-            now_ms=now_ms,
-        )
-        return self.archive.append_closed_bars(bars_5m)
+            self.flush_closed_1m_archive()
+            self._prune_buffers()
 
     async def start(self) -> None:
         self._stop_event.clear()
+        if not self.offline:
+            self._preload_archive()
         await self.backfill_rest()
         if not self.offline:
             self._tasks = [
@@ -279,7 +301,7 @@ class FootprintCollector:
         ref = utc_now_ms() if now_ms is None else now_ms
         if self._last_trade_ms is not None and (ref - self._last_trade_ms) <= 15_000:
             return "REST_POLL"
-        if self._trades:
+        if self._trades or self._minute_buckets:
             return "RECONNECTING"
         return "STALE"
 
@@ -294,16 +316,19 @@ class FootprintCollector:
         ref = utc_now_ms() if now_ms is None else now_ms
         if increment_pack or self._pack_counter == 0:
             self._pack_counter += 1
+        self._sync_minute_buckets_from_trades(ref)
         tick = float(tick_width_usd or self.cfg.footprint.default_ticks.get(timeframe, 10.0))
-        trades_list = list(self._trades.values())
-        bars = aggregate_footprint_bars(
-            trades_list,
+        mins_list = list(self._minute_buckets.values())
+        bars = rollup_footprint_bars(
+            mins_list,
             timeframe=timeframe,
             tick_width_usd=tick,
             bars_limit=bars_limit,
             imbalance_ratio=self.cfg.footprint.imbalance_ratio,
             min_level_btc=self.cfg.footprint.min_level_btc,
             stack_min_levels=self.cfg.footprint.stack_min_levels,
+            thin_bin_max_btc=self.cfg.footprint.thin_bin_max_btc,
+            base_tick_usd=self.cfg.footprint.base_tick_usd,
             now_ms=ref,
         )
         cov = self._backfill_status if bars else "empty"
@@ -313,12 +338,58 @@ class FootprintCollector:
             vendor=self.cfg.service.vendor,
             transport_state=self.transport_state(ref),
             timeframe=timeframe,
+            diagonal_imbalance_scope=imbalance_scope_for_tf(timeframe),
+            base_tick_usd=self.cfg.footprint.base_tick_usd,
             tick_width_usd=tick,
             imbalance_ratio=self.cfg.footprint.imbalance_ratio,
             min_level_btc=self.cfg.footprint.min_level_btc,
             stack_min_levels=self.cfg.footprint.stack_min_levels,
             coverage_status=cov,
-            trades_in_window=len(trades_list),
+            minutes_in_memory=len(mins_list),
+            trades_in_window=len(self._trades),
+            bar_count=len(bars),
+            generated_at=DualTimestamp.model_validate(dual_timestamp(ref)),
+            bars=bars,
+        )
+
+    def archive_envelope(
+        self,
+        date_utc: str,
+        timeframe: TimeframeType = "5m",
+        bars_limit: int = 48,
+        tick_width_usd: float | None = None,
+    ) -> FootprintEnvelope:
+        """Roll up historical 1m $5 buckets from a saved UTC archive date."""
+        ref = utc_now_ms()
+        mins_list = self.archive.read_minute_buckets(date_utc)
+        tick = float(tick_width_usd or self.cfg.footprint.default_ticks.get(timeframe, 10.0))
+        bars = rollup_footprint_bars(
+            mins_list,
+            timeframe=timeframe,
+            tick_width_usd=tick,
+            bars_limit=bars_limit,
+            imbalance_ratio=self.cfg.footprint.imbalance_ratio,
+            min_level_btc=self.cfg.footprint.min_level_btc,
+            stack_min_levels=self.cfg.footprint.stack_min_levels,
+            thin_bin_max_btc=self.cfg.footprint.thin_bin_max_btc,
+            base_tick_usd=self.cfg.footprint.base_tick_usd,
+            now_ms=ref,
+        )
+        return FootprintEnvelope(
+            pack_no=self._pack_counter,
+            symbol=self.cfg.service.symbol,
+            vendor=self.cfg.service.vendor,
+            transport_state="OFFLINE",
+            timeframe=timeframe,
+            diagonal_imbalance_scope=imbalance_scope_for_tf(timeframe),
+            base_tick_usd=self.cfg.footprint.base_tick_usd,
+            tick_width_usd=tick,
+            imbalance_ratio=self.cfg.footprint.imbalance_ratio,
+            min_level_btc=self.cfg.footprint.min_level_btc,
+            stack_min_levels=self.cfg.footprint.stack_min_levels,
+            coverage_status=f"archive:{date_utc}" if bars else "empty",
+            minutes_in_memory=len(mins_list),
+            trades_in_window=sum(m.trade_count for m in mins_list),
             bar_count=len(bars),
             generated_at=DualTimestamp.model_validate(dual_timestamp(ref)),
             bars=bars,
@@ -328,8 +399,13 @@ class FootprintCollector:
         ref = utc_now_ms() if now_ms is None else now_ms
         age_sec = max(0.0, (ref - self._last_trade_ms) / 1000.0) if self._last_trade_ms is not None else None
         tstate = self.transport_state(ref)
-        status = "OFFLINE" if self.offline else ("OK" if tstate in ("LIVE_WS", "REST_POLL") else ("DEGRADED" if tstate in ("RECONNECTING", "PARTIAL_CAPPED") else "STALE"))
+        status = (
+            "OFFLINE"
+            if self.offline
+            else ("OK" if tstate in ("LIVE_WS", "REST_POLL") else ("DEGRADED" if tstate in ("RECONNECTING", "PARTIAL_CAPPED") else "STALE"))
+        )
         today = utc_date_partition(ref)
+        mins_today = self.archive.count_minutes_for_date(today)
         return HealthStatus(
             service=self.cfg.service.name,
             version=self.cfg.service.version,
@@ -343,11 +419,14 @@ class FootprintCollector:
             backfill_status=self._backfill_status,
             backfill_pages_used=self._backfill_pages_used,
             buffered_trades=len(self._trades),
+            minutes_in_memory=len(self._minute_buckets),
             last_trade_age_seconds=round(age_sec, 2) if age_sec is not None else None,
             last_trade_utc=to_iso_utc(self._last_trade_ms) if self._last_trade_ms else None,
             last_trade_sgt=to_iso_sgt(self._last_trade_ms) if self._last_trade_ms else None,
-            archived_5m_bars_today=self.archive.count_bars_for_date(today),
+            archived_1m_bars_today=mins_today,
+            archived_5m_bars_today=mins_today // 5,
             archive_file_today=str(self.archive.file_for_date(today)),
+            archive_dates_available=self.archive.list_dates(),
             checked_at=DualTimestamp.model_validate(dual_timestamp(ref)),
         )
 
@@ -355,7 +434,7 @@ class FootprintCollector:
 async def fetch_recent_footprint(
     tf: TimeframeType = "5m",
     bars: int = 6,
-    tick_width_usd: float = 10.0,
+    tick_width_usd: float | None = None,
     max_pages: int = 20,
     offline: bool = False,
     config_path: Path | None = None,
@@ -363,15 +442,17 @@ async def fetch_recent_footprint(
     """Reusable standalone async helper for any downstream Python project."""
     cfg = load_config(config_path)
     collector = FootprintCollector(cfg, offline=offline)
-    minutes = max(15, bars * (1 if tf == "1m" else 5 if tf == "5m" else 15) + 5)
+    mult = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}[tf]
+    minutes = min(65, max(15, bars * mult + 5))
     await collector.backfill_rest(minutes=minutes, max_pages=max_pages)
-    return collector.snapshot_envelope(timeframe=tf, bars_limit=bars, tick_width_usd=tick_width_usd, increment_pack=True)
+    tick = tick_width_usd or float(cfg.footprint.default_ticks.get(tf, 10.0))
+    return collector.snapshot_envelope(timeframe=tf, bars_limit=bars, tick_width_usd=tick, increment_pack=True)
 
 
 def fetch_recent_footprint_sync(
     tf: TimeframeType = "5m",
     bars: int = 6,
-    tick_width_usd: float = 10.0,
+    tick_width_usd: float | None = None,
     max_pages: int = 20,
     offline: bool = False,
     config_path: Path | None = None,

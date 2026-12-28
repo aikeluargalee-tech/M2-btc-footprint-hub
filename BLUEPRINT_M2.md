@@ -1,13 +1,9 @@
-# M2 — BTC Footprint Hub Blueprint (V1.0)
+# M2 — BTC Footprint Hub Blueprint (V1.1 — Home Footprint Platform)
 
-- **Role:** Fast, neutral, real-time executed order-flow telemetry backbone complementing `M1` (slow hourly structure/macro backbone).
-- **Venue (V1):** Binance Vision Spot (`BTCUSDT` `aggTrade` stream — zero API keys).
-- **Canonical Time:** Internal `UTC` (`...Z` + epoch ms). All UI clocks, packets, and logs display **`UTC` and `SGT (UTC+8)`**.
-- **Strict Neutrality Policy:** Zero standalone judgement or direction words. All keys and enums report factual executed measurements (`bid_exec_btc`, `ask_exec_btc`, `ask_dominant`, `bid_dominant`, `unfinished_high`, `unfinished_low`). Enforced automatically by `neutrality.py` + `pytest`.
-- **Interfaces:**
-  1. `GET /api/footprint?tf=5m&bars=12&tick=10` — canonical JSON envelope
-  2. `GET /api/health` — transport, latency, backfill coverage, and archive status
-  3. `GET /api/packet?tf=5m&bars=6&tick=10&format=md` — neutral Markdown/JSON packet with monotonic `pack_no`
-  4. `WS /ws/footprint` — 1-second live forming-bar ladder stream
-  5. Importable Python package `btc_m2_footprint` (`fetch_recent_footprint`, `fetch_recent_footprint_sync`, `aggregate_footprint_bars`)
-  6. Closed-bar archive `data/footprint_5m/YYYY-MM-DD.jsonl` (UTC date partitioned, deduplicated by `open_ms`)
+- **Role:** Fast, neutral, real-time executed order-flow Footprint platform complementing `M1` (slow hourly structure/macro backbone).
+- **Single-Source Rollup Architecture:** Consumes one `btcusdt@aggTrade` stream and records closed **`1m` `$5`-resolution buckets** (`data/footprint_1m/YYYY-MM-DD.jsonl`), rolling up additively in milliseconds to **`1m ($5)`**, **`5m ($10)`**, **`15m ($25)`**, **`30m ($25)`**, and **`1H ($50)`**.
+- **Timeframe Semantics:**
+  - `1m`/`5m`/`15m`: `diagonal_imbalance_scope = "primary"` (`>= 3:1` diagonal & stacked imbalances active).
+  - `30m`/`1H`: `diagonal_imbalance_scope = "attenuated_two_way"` (prioritize **`bPOC`**, **net delta per level**, **bar Value Area**, and **Delta Finish**).
+- **V1.1 Footprint Metrics:** Exact OHLC, `minutes_covered`/`expected_minutes` (`COMPLETE` | `PARTIAL`), intrabar `delta_min_btc`/`delta_max_btc`/`delta_finish_ratio`, `bpoc_shift_usd`/`bpoc_shift_bins`, `bpoc_concentration_pct`, `thin_bins_count`, `unfinished_high`/`unfinished_low`, plus dual UI views (`Bid × Ask` and `Net Delta | Vol`) and historical UTC date replay.
+- **Strict Neutrality & Time Standard:** Zero judgement words (`neutrality.py` enforced in CI). All timestamps strictly **`UTC` and `SGT (UTC+8)`**.

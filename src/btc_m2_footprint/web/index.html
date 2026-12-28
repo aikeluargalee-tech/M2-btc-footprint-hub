@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
-  <title>M2 — BTC Footprint Hub</title>
+  <title>M2 — BTC Footprint Hub V1.1</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230ea5e9'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-size='14' font-family='Arial' font-weight='bold' fill='%230b0f17'%3EM2%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
@@ -13,17 +13,24 @@
     <div class="brand">
       <span class="badge-m2">M2</span>
       <div>
-        <h1>BTC Footprint Hub <span class="badge badge-accent">V1.0</span></h1>
-        <p class="subtitle">NEUTRAL EXECUTED ORDER-FLOW · BINANCE VISION SPOT BTCUSDT · ZERO JUDGEMENT WORDS</p>
+        <h1>BTC Footprint Hub <span class="badge badge-accent">V1.1</span></h1>
+        <p class="subtitle">1M $5-BUCKET ROLLUP (1M · 5M · 15M · 30M · 1H) · NEUTRAL ORDER-FLOW · BINANCE VISION SPOT</p>
       </div>
     </div>
 
     <div class="controls">
+      <label class="ctrl">Source
+        <select id="sel-date">
+          <option value="LIVE" selected>LIVE</option>
+        </select>
+      </label>
       <label class="ctrl">TF
         <select id="sel-tf">
           <option value="1m">1m</option>
           <option value="5m" selected>5m</option>
           <option value="15m">15m</option>
+          <option value="30m">30m</option>
+          <option value="1h">1H</option>
         </select>
       </label>
       <label class="ctrl">Tick ($)
@@ -31,6 +38,13 @@
           <option value="5">$5</option>
           <option value="10" selected>$10</option>
           <option value="25">$25</option>
+          <option value="50">$50</option>
+        </select>
+      </label>
+      <label class="ctrl">View
+        <select id="sel-view">
+          <option value="bid_ask" selected>Bid × Ask</option>
+          <option value="delta_vol">Net Delta | Vol</option>
         </select>
       </label>
       <label class="ctrl">Bars
@@ -40,7 +54,7 @@
           <option value="8">8</option>
         </select>
       </label>
-      <button id="btn-copy" class="btn btn-secondary" type="button">Copy Footprint Packet</button>
+      <button id="btn-copy" class="btn btn-secondary" type="button">Copy Packet</button>
       <button id="btn-refresh" class="btn btn-primary" type="button">Refresh</button>
     </div>
 
@@ -53,17 +67,22 @@
   <section class="health-bar mono">
     <div class="pills">
       <span id="pill-transport" class="badge">—</span>
+      <span id="pill-scope" class="badge badge-neutral">scope: —</span>
       <span id="pill-coverage" class="badge badge-neutral">—</span>
-      <span id="pill-trades">Trades: 0</span>
-      <span id="pill-age">Last age: —</span>
-      <span id="pill-archive">Archived 5m today (UTC): 0</span>
+      <span id="pill-mins">RAM: 0m</span>
+      <span id="pill-archive">Archived 1m (UTC): 0</span>
+      <span id="pill-age">Age: —</span>
     </div>
     <span id="pill-pack" class="badge badge-accent">Pack #—</span>
   </section>
 
   <main class="content">
+    <div id="scope-banner" class="scope-banner hidden">
+      Note: Over 30m/1H two-way rotation, diagonal 3:1 imbalances wash out. Auto-switched to <strong>Net Delta | Vol</strong> view — focus on <strong>bPOC</strong>, <strong>net delta per level</strong>, <strong>bar VA</strong>, and <strong>Delta Finish</strong>.
+    </div>
+
     <section class="panel">
-      <h2>Footprint Ladders (Bid Exec × Ask Exec)</h2>
+      <h2>Footprint Ladders</h2>
       <div id="ladder-grid" class="ladder-grid"></div>
     </section>
 

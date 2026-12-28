@@ -8,7 +8,8 @@ from typing import Any
 UTC = timezone.utc
 SGT = timezone(timedelta(hours=8), name="SGT")
 
-TF_SECONDS: dict[str, int] = {"1m": 60, "5m": 300, "15m": 900}
+TF_SECONDS: dict[str, int] = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600}
+TF_MINUTES: dict[str, int] = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}
 
 
 def utc_now() -> datetime:
@@ -68,6 +69,11 @@ def dual_timestamp(value: datetime | int | float | str | None = None) -> dict[st
 def utc_date_partition(value: datetime | int | float | str | None = None) -> str:
     dt = utc_now() if value is None else (parse_to_utc(value) or utc_now())
     return dt.strftime("%Y-%m-%d")
+
+
+def prev_utc_date_partition(value: datetime | int | float | str | None = None) -> str:
+    dt = utc_now() if value is None else (parse_to_utc(value) or utc_now())
+    return (dt - timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def bar_open_ms(ts_ms: int, tf_seconds: int) -> int:

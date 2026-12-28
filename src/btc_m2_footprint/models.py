@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-TransportState = Literal["LIVE_WS", "REST_POLL", "PARTIAL_CAPPED", "RECONNECTING", "STALE", "OFFLINE"]
+TransportState = Literal["LIVE_WS", "REST_POLL", "PARTIAL_CAPPED", "RECONNECTING", "STALE", "OFFLINE", "STATIC_SNAPSHOT"]
 BarState = Literal["CLOSED", "FORMING"]
 DominanceFlag = Literal["none", "ask_dominant", "bid_dominant"]
 TimeframeType = Literal["1m", "5m", "15m"]

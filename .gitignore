@@ -1,6 +1,7 @@
 # Local runtime archives & state (never commit)
 data/footprint_5m/
 data/*.db*
+site/
 
 # Secrets & env
 .env

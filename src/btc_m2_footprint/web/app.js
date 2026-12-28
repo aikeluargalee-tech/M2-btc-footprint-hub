@@ -1,3 +1,7 @@
+const IS_STATIC = Boolean(window.M2_STATIC_MODE);
+const STATIC_DEFAULT_TICK = { "1m": "5", "5m": "10", "15m": "25" };
+const STATIC_TIP = "Static 30m GitHub Pages snapshot; run python run.py locally on 127.0.0.1:8028 for live WebSocket & custom ticks";
+
 const fmtUtc = (d) =>
   new Intl.DateTimeFormat("en-GB", {
     timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit",
@@ -22,6 +26,7 @@ function startClocks() {
 
 function pillClass(s) {
   if (["LIVE_WS", "OK"].includes(s)) return "badge badge-ok";
+  if (s === "STATIC_SNAPSHOT") return "badge badge-accent";
   if (["REST_POLL", "PARTIAL_CAPPED", "RECONNECTING", "DEGRADED"].includes(s)) return "badge badge-warn";
   return "badge badge-err";
 }
@@ -70,18 +75,37 @@ function renderFootprint(env) {
 
 async function fetchAll() {
   const tf = document.getElementById("sel-tf").value;
-  const tick = document.getElementById("sel-tick").value;
-  const bars = document.getElementById("sel-bars").value;
-  const [rh, rf] = await Promise.all([
-    fetch("/api/health"),
-    fetch(`/api/footprint?tf=${encodeURIComponent(tf)}&bars=${encodeURIComponent(bars)}&tick=${encodeURIComponent(tick)}`),
-  ]);
+  const tickEl = document.getElementById("sel-tick");
+  if (IS_STATIC && STATIC_DEFAULT_TICK[tf]) tickEl.value = STATIC_DEFAULT_TICK[tf];
+  const tick = tickEl.value;
+  const bars = Number(document.getElementById("sel-bars").value);
+  const [rh, rf] = IS_STATIC
+    ? await Promise.all([
+        fetch("./data/health.json", { cache: "no-store" }),
+        fetch(`./data/footprint_${encodeURIComponent(tf)}.json`, { cache: "no-store" }),
+      ])
+    : await Promise.all([
+        fetch("/api/health"),
+        fetch(`/api/footprint?tf=${encodeURIComponent(tf)}&bars=${encodeURIComponent(bars)}&tick=${encodeURIComponent(tick)}`),
+      ]);
   if (rh.ok) renderHealth(await rh.json());
-  if (rf.ok) renderFootprint(await rf.json());
+  if (rf.ok) {
+    const env = await rf.json();
+    if (IS_STATIC && Array.isArray(env.bars)) {
+      env.bars = env.bars.slice(-bars);
+      env.bar_count = env.bars.length;
+    }
+    renderFootprint(env);
+  }
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
   startClocks();
+  if (IS_STATIC) {
+    const tickEl = document.getElementById("sel-tick");
+    tickEl.disabled = true;
+    tickEl.title = STATIC_TIP;
+  }
   ["sel-tf", "sel-tick", "sel-bars"].forEach((id) => document.getElementById(id).addEventListener("change", fetchAll));
   document.getElementById("btn-refresh").addEventListener("click", fetchAll);
 
@@ -93,7 +117,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     const orig = btnCopy.textContent;
     btnCopy.textContent = "Copying…";
     try {
-      const r = await fetch(`/api/packet?tf=${encodeURIComponent(tf)}&bars=${encodeURIComponent(bars)}&tick=${encodeURIComponent(tick)}&format=md`);
+      const r = IS_STATIC
+        ? await fetch("./data/packet_5m.md", { cache: "no-store" })
+        : await fetch(`/api/packet?tf=${encodeURIComponent(tf)}&bars=${encodeURIComponent(bars)}&tick=${encodeURIComponent(tick)}&format=md`);
       const text = await r.text();
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(text);
@@ -111,5 +137,5 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   await fetchAll();
-  setInterval(fetchAll, 2000);
+  if (!IS_STATIC) setInterval(fetchAll, 2000);
 });

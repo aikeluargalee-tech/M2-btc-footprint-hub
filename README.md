@@ -29,6 +29,15 @@ envelope = fetch_recent_footprint_sync(tf="5m", bars=6, tick_width_usd=10.0)
 print(envelope.bars[-1].bpoc_usd, envelope.bars[-1].delta_btc)
 ```
 
+## Hosted GitHub Pages Snapshot (30-min Best-Effort)
+
+- **Viewer:** https://aikeluargalee-tech.github.io/M2-btc-footprint-hub/
+- **Public Neutral Feeds:**
+  - `https://aikeluargalee-tech.github.io/M2-btc-footprint-hub/data/footprint_5m.json` (`1m` & `15m` also published)
+  - `https://aikeluargalee-tech.github.io/M2-btc-footprint-hub/data/health.json`
+  - `https://aikeluargalee-tech.github.io/M2-btc-footprint-hub/data/packet_5m.md`
+- Rebuilt every **30 minutes (`:14` and `:44` UTC)** via `.github/workflows/pages.yml` (2 minutes ahead of `btc-2027-companion`). Clearly tagged **`STATIC_SNAPSHOT`**; run `python run.py` locally on `127.0.0.1:8028` for real-time `LIVE_WS` streaming.
+
 ## Non-Negotiable Standards
 
 - **Strict Neutrality:** Uses `bid_exec_btc` / `ask_exec_btc` and `ask_dominant` / `bid_dominant` — zero judgement words (`neutrality.py` enforced in CI).

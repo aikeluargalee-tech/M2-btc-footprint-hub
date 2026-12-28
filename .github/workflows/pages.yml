@@ -1,0 +1,79 @@
+name: Build and Deploy GitHub Pages
+
+on:
+  schedule:
+    - cron: "14,44 * * * *"   # every 30 min (UTC), 2 min before btc-2027-companion
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m2-btc-footprint-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install package and dev dependencies
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run pytest suite (neutrality, UTC/SGT, engine, archive, static)
+        run: python -m pytest -q
+
+      - name: Build static Footprint snapshot
+        run: |
+          python -m btc_m2_footprint.static_build --out-dir site
+          test -s site/data/footprint_5m.json
+          test -s site/data/health.json
+          test -s site/data/packet_5m.md
+
+      - name: Write workflow summary
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          env = json.load(open("site/data/footprint_5m.json", encoding="utf-8"))
+          h = json.load(open("site/data/health.json", encoding="utf-8"))
+          print("## M2 BTC Footprint Hub — Pages Snapshot")
+          print(f"- Pack #: **#{env['pack_no']}** | Transport: `{env['transport_state']}`")
+          print(f"- Time (UTC): `{env['generated_at']['utc']}`")
+          print(f"- Time (SGT / UTC+8): `{env['generated_at']['sgt']}`")
+          print(f"- Coverage: `{env['coverage_status']}` | Buffered trades: `{h['buffered_trades']}`")
+          print(f"- 5m bars: `{env['bar_count']}` (tick `${env['tick_width_usd']}`)")
+          print("- Scheduled refresh is best-effort (every 30 min UTC). Run locally on `127.0.0.1:8028` for live WebSocket.")
+          PY
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Record Pages URL
+        run: echo "Pages URL - ${{ steps.deployment.outputs.page_url }}" >> "$GITHUB_STEP_SUMMARY"

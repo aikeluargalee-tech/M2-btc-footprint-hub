@@ -99,3 +99,38 @@ def test_strict_neutrality_json_and_markdown():
     assert scan_neutrality(md) == []
     assert "attenuated_two_way" in md
     assert "UTC" in md and "SGT (UTC+8)" in md
+
+
+def test_edge_bins_never_trigger_false_diagonal_imbalance():
+    base_ms = 1798761600000  # 2027-01-01 00:00:00 UTC
+    trades = [
+        # Bottom edge bin ($48,450–$48,500): heavy bid & ask, no bin below
+        AggTrade(agg_id=1, price=48470.0, qty_btc=37.19, ts_ms=base_ms + 1000, maker_is_bid=True),
+        AggTrade(agg_id=2, price=48480.0, qty_btc=33.48, ts_ms=base_ms + 2000, maker_is_bid=False),
+        # Interior bin ($48,750–$48,800) with zero diagonal neighbors ($48,700 and $48,800 absent)
+        AggTrade(agg_id=3, price=48770.0, qty_btc=10.00, ts_ms=base_ms + 3000, maker_is_bid=True),
+        AggTrade(agg_id=4, price=48780.0, qty_btc=12.00, ts_ms=base_ms + 4000, maker_is_bid=False),
+        # Top edge bin ($49,050–$49,100): heavy bid & ask, no bin above
+        AggTrade(agg_id=5, price=49070.0, qty_btc=23.96, ts_ms=base_ms + 5000, maker_is_bid=True),
+        AggTrade(agg_id=6, price=49080.0, qty_btc=33.72, ts_ms=base_ms + 6000, maker_is_bid=False),
+    ]
+    base_mins = build_base_minute_buckets(trades, base_tick_usd=5.0)
+    bars = rollup_footprint_bars(
+        base_mins,
+        timeframe="1h",
+        tick_width_usd=50.0,
+        bars_limit=2,
+        imbalance_ratio=3.0,
+        min_level_btc=0.25,
+        now_ms=base_ms + 4_000_000,
+    )
+    assert len(bars) == 1
+    levels = bars[0].levels
+    # levels are sorted descending (high to low)
+    top_lvl = levels[0]
+    mid_lvl = levels[1]
+    bot_lvl = levels[-1]
+    assert top_lvl.bin_lo == 49050.0 and top_lvl.imbalance_flag != "bid_dominant"
+    assert bot_lvl.bin_lo == 48450.0 and bot_lvl.imbalance_flag != "ask_dominant"
+    # Interior bin with zero diagonal neighbors: ask_v (12) > bid_v (10) -> ask_dominant, never bid_dominant
+    assert mid_lvl.bin_lo == 48750.0 and mid_lvl.imbalance_flag == "ask_dominant"

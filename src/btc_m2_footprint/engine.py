@@ -271,11 +271,13 @@ def rollup_footprint_bars(
             next_ask = bins[idx + 1][1] if (idx + 1) in bins else 0.0
 
             flag: DominanceFlag = "none"
-            is_ask_dom = ask_v >= min_level_btc and (
-                (prev_bid == 0.0 and ask_v >= min_level_btc * 2.0) or (prev_bid > 0.0 and ask_v >= prev_bid * imbalance_ratio)
+            is_ask_dom = idx > min_i and ask_v >= min_level_btc and (
+                (prev_bid == 0.0 and ask_v >= min_level_btc * 2.0 and ask_v > bid_v)
+                or (prev_bid > 0.0 and ask_v >= prev_bid * imbalance_ratio)
             )
-            is_bid_dom = bid_v >= min_level_btc and (
-                (next_ask == 0.0 and bid_v >= min_level_btc * 2.0) or (next_ask > 0.0 and bid_v >= next_ask * imbalance_ratio)
+            is_bid_dom = idx < max_i and bid_v >= min_level_btc and (
+                (next_ask == 0.0 and bid_v >= min_level_btc * 2.0 and bid_v > ask_v)
+                or (next_ask > 0.0 and bid_v >= next_ask * imbalance_ratio)
             )
             if is_ask_dom and not is_bid_dom:
                 flag = "ask_dominant"

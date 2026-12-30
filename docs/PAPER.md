@@ -1,8 +1,8 @@
-# M2: BTC Footprint Hub — Architecture & Protocol Paper (`m2_btc_footprint_v1` v1.3)
+# M2: BTC Footprint Hub — Architecture & Protocol Paper (`m2_btc_footprint_v1` v1.3 · v1.3.1)
 
 ## Abstract
 
-**M2: BTC Footprint Hub** (`btc-m2-footprint-hub` v`1.3.0`, repository `M2-btc-footprint-hub`) is a standalone, zero-API-key, strictly neutral real-time **Binance Spot `BTCUSDT` Footprint platform**. It solves the fundamental cadence mismatch between slow hourly market-structure hubs (such as `M1`) and fast executed order-flow Footprints by consuming a single live `btcusdt@aggTrade` WebSocket stream, recording completed **`1m` `$5`-resolution base buckets** in UTC-partitioned JSONL (`data/footprint_1m/YYYY-MM-DD.jsonl`), and rolling them up additively in milliseconds into **`1m ($5)`**, **`5m ($10)`**, **`15m ($25)`**, **`30m ($25)`**, and **`1h ($50)`**. All telemetry enforces strict lexical neutrality (`neutrality.py`) and dual **`UTC` / `SGT (UTC+8)`** timestamp pinning (`time_utils.py`).
+**M2: BTC Footprint Hub** (`btc-m2-footprint-hub` v`1.3.1`, repository `M2-btc-footprint-hub`) is a standalone, zero-API-key, strictly neutral real-time **Binance Spot `BTCUSDT` Footprint platform**. It solves the fundamental cadence mismatch between slow hourly market-structure hubs (such as `M1`) and fast executed order-flow Footprints by consuming a single live `btcusdt@aggTrade` WebSocket stream, recording completed **`1m` `$5`-resolution base buckets** in UTC-partitioned JSONL (`data/footprint_1m/YYYY-MM-DD.jsonl`), and rolling them up additively in milliseconds into **`1m ($5)`**, **`5m ($10)`**, **`15m ($25)`**, **`30m ($25)`**, and **`1h ($50)`**. All telemetry enforces strict lexical neutrality (`neutrality.py`) and dual **`UTC` / `SGT (UTC+8)`** timestamp pinning (`time_utils.py`).
 
 ---
 
@@ -75,7 +75,8 @@ For each sorted price bin `idx` within `[min_i, max_i]`, comparing against diago
 - **`bPOC`:** Bin index maximizing `bid_exec_btc + ask_exec_btc`; midpoint `bpoc_usd = (poc_idx + 0.5) * tick_width_usd`. Tracks `bpoc_rel_pos` (`0.0` at low to `1.0` at high), `bpoc_concentration_pct`, and bar-over-bar `bpoc_shift_usd` / `bpoc_shift_bins`.
 - **70% Bar Value Area (`_compute_value_area`):** Expands outward from `poc_idx` taking the larger adjacent bin volume until `>= 70%` of `total_btc` is covered (`bar_val_usd`, `bar_vah_usd`).
 - **Thin Bins:** Count of bins in `[min_i, max_i]` with total volume `<= thin_bin_max_btc` (`0.05 BTC`).
-- **Unfinished High / Low:** True when both `bid_exec_btc > 0` and `ask_exec_btc > 0` at the bar's highest or lowest bin.
+- **Unfinished High / Low (Native Exchange Tick, v1.2):** `BaseMinuteBucket` stores exact `high_bid_btc` / `high_ask_btc` at `high_usd` and `low_bid_btc` / `low_ask_btc` at `low_usd`. `_native_extreme_unfinished()` returns `True` only when both resting sides executed at the exact extreme price across touching minutes, and fails closed to `None` (`N/A`) on legacy archived rows lacking native fields.
+- **Price–Delta Relation (v1.3):** Strictly neutral per-bar factual tag `price_delta_relation` (`aligned` | `up_delta_neg` | `dn_delta_pos` | `flat`) emitted in JSON, sticky footer (`P/Δ`), and Markdown packets (`ALIGN` / `UP/Δ-` / `DN/Δ+` / `FLAT`).
 
 ---
 
@@ -111,12 +112,13 @@ For each sorted price bin `idx` within `[min_i, max_i]`, comparing against diago
 
 ## 6. Verification Summary & Known Scope Boundaries
 
-- **Automated Tests (`tests/`):** `9 passed` covering diagonal/stacked imbalances, `bPOC` & unfinished auctions, `1m` → `5m`/`15m`/`30m`/`1h` exact OHLC & shift math, edge-bin & interior zero-neighbor boundary guards, strict JSON/Markdown neutrality, UTC JSONL archive deduplication, dual UTC/SGT formatting, FastAPI endpoints & archive replay, and offline static Pages build.
-- **Known Scope Boundaries (v1.1.0):**
-  1. Single-venue Spot (`BINANCE_VISION_SPOT` `BTCUSDT`) — perpetual futures trades are out of scope for M2 V1.1.
+- **Automated Tests (`tests/`):** `16 passed` covering diagonal/stacked imbalances, dual simultaneous non-cancellation, `min_imb_btc` dust floor, forming coverage (`4/5 CLOSED + 1 LIVE`), native-tick `Unf H/L` + legacy `N/A`, session zone persistence/mitigation/partial exclusion, `price_delta_relation` factual tags, `Window VP` Markdown parity & 5-row `MITIGATED` cap, silent-WS `STALE` fail-closed, `?v=1.3.1` cache-bust + `no-store` headers, edge-bin bounds, strict JSON/Markdown neutrality, UTC JSONL archive deduplication, dual UTC/SGT formatting, FastAPI endpoints/replay, and offline static Pages build.
+- **Known Scope Boundaries (v1.3.1):**
+  1. Single-venue Spot (`BINANCE_VISION_SPOT` `BTCUSDT`) — perpetual futures trades are out of scope in v1.3.1.
   2. Cold-start REST backfill caps at 25 pages (~35 minutes); full `1h` bars require live uptime or preloaded `data/footprint_1m/*.jsonl`.
-  3. Stateless GitHub Pages runners truthfully show `PARTIAL` coverage on `30m`/`1h` and do not host multi-day archive replay.
+  3. Stateless GitHub Pages runners truthfully show `STATIC_SNAPSHOT` + live ticking `Data Age` and `PARTIAL` coverage on `30m`/`1h` (no multi-day archive replay on Pages).
   4. Strict observational telemetry only — M2 produces zero trade recommendations, entry prices, or directional verdicts.
+  5. Visible-Window Volume Profile (`Win VP`) sums visible viewport bars only; 48h session `cPOC`/`pPOC` remain deferred to a future v1.4 evaluation.
 
 ---
 
@@ -126,15 +128,16 @@ For each sorted price bin `idx` within `[min_i, max_i]`, comparing against diago
 | :--- | :--- |
 | `config/m2.yaml` | Feeds, backfill caps, default ticks, imbalance/stack/thin-bin thresholds, archive path |
 | `run.py` | Uvicorn launcher (`--host 127.0.0.1 --port 8028 --offline`) |
-| `src/btc_m2_footprint/models.py` | Strict Pydantic v2 neutral contracts (`m2_btc_footprint_v1` v`1.1`) |
+| `src/btc_m2_footprint/models.py` | Strict Pydantic v2 neutral contracts (`m2_btc_footprint_v1` v`1.3`) |
 | `src/btc_m2_footprint/time_utils.py` | Explicit `UTC` / `SGT (UTC+8)` formatting, bar open alignment, UTC date partitions |
 | `src/btc_m2_footprint/neutrality.py` | Recursive lexical scanner forbidding judgement/direction words |
 | `src/btc_m2_footprint/config_loader.py` | YAML configuration schema loader (`M2Config`) |
-| `src/btc_m2_footprint/engine.py` | `build_base_minute_buckets()`, `rollup_footprint_bars()`, Value Area, stacks, edge-bin guards |
+| `src/btc_m2_footprint/engine.py` | `1m` `$5` base builder + native extremes, `rollup_footprint_session()`, Value Area, independent `bid_imb`/`ask_imb`, `price_delta_relation`, edge-bin guards |
 | `src/btc_m2_footprint/archive.py` | Append-only UTC JSONL archive & deduplicated reader (`data/footprint_1m/`) |
 | `src/btc_m2_footprint/collector.py` | Live WS `aggTrade` stream, REST backfill/fallback, RAM retention, envelope builder |
-| `src/btc_m2_footprint/packet.py` | Neutral Markdown packet renderer with `pack_no` and dual `UTC` / `SGT` timestamps |
-| `src/btc_m2_footprint/api.py` | FastAPI HTTP + WebSocket server (`/api/footprint`, `/api/archive`, `/api/health`, `/api/packet`, `/ws/footprint`) |
+| `src/btc_m2_footprint/packet.py` | Neutral Markdown packet renderer (`pack_no`, `Window VP` parity, `P/Δ`, 5-row `MITIGATED` cap, dual `UTC` / `SGT`) |
+| `src/btc_m2_footprint/api.py` | FastAPI HTTP + WebSocket server + `no-store` static middleware (`/api/footprint`, `/api/archive`, `/api/health`, `/api/packet`, `/ws/footprint`) |
 | `src/btc_m2_footprint/static_build.py` | GitHub Pages static snapshot generator (`footprint_{1m..1h}.json`, `health.json`, `packet_{5m,1h}.md`) |
-| `src/btc_m2_footprint/web/*` | Frontend viewer (`index.html`, `app.js`, `styles.css`) |
+| `src/btc_m2_footprint/web/*` | Unified shared-Y-axis viewer (`index.html`, `app.js`, `styles.css`: OHLC spines, `Win VP` rail, bounded `Ref $`, sticky footers, live staleness timer) |
+| `docs/{PAPER,OWNER_NOTES}.md` | Canonical Markdown paper & owner checklist in repo |
 | `.github/workflows/{ci,pages}.yml` | Continuous test suite & 30-min GitHub Pages deployment |

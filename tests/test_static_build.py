@@ -28,6 +28,11 @@ def test_static_pages_build_v13_offline_and_neutral(tmp_path: Path):
     ):
         assert (out_dir / rel).exists(), f"Missing {rel}"
 
+    built_html = (out_dir / "index.html").read_text(encoding="utf-8")
+    assert "window.M2_STATIC_MODE = true;" in built_html
+    assert "./app.js?v=1.3.0" in built_html
+    assert "./styles.css?v=1.3.0" in built_html
+
     for jf in ("health.json", "footprint_1m.json", "footprint_5m.json", "footprint_15m.json", "footprint_30m.json", "footprint_1h.json"):
         payload = json.loads((out_dir / "data" / jf).read_text(encoding="utf-8"))
         assert payload["transport_state"] == "STATIC_SNAPSHOT"

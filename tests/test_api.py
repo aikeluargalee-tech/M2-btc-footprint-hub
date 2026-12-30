@@ -20,6 +20,12 @@ def test_api_v13_end_to_end_and_archive_replay_offline(tmp_path: Path):
         assert "fp-strip-container" in r_html.text
         assert "inp-ref-levels" in r_html.text
         assert "vp-summary-bar" in r_html.text
+        assert "?v=1.3.0" in r_html.text
+        assert "no-store" in r_html.headers.get("cache-control", "")
+
+        r_js = client.get("/static/app.js?v=1.3.0")
+        assert r_js.status_code == 200
+        assert "no-store" in r_js.headers.get("cache-control", "")
 
         r_h = client.get("/api/health")
         assert r_h.status_code == 200

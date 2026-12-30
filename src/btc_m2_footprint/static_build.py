@@ -86,10 +86,10 @@ async def build_static_site(
     shutil.copy2(web_dir / "styles.css", out_dir / "styles.css")
     shutil.copy2(web_dir / "app.js", out_dir / "app.js")
     html = (web_dir / "index.html").read_text(encoding="utf-8")
-    html = html.replace('href="/static/styles.css"', 'href="./styles.css"')
+    html = html.replace('href="/static/styles.css', 'href="./styles.css')
     html = html.replace(
-        '<script src="/static/app.js"></script>',
-        '<script>window.M2_STATIC_MODE = true;</script>\n  <script src="./app.js"></script>',
+        '<script src="/static/app.js',
+        '<script>window.M2_STATIC_MODE = true;</script>\n  <script src="./app.js',
     )
     (out_dir / "index.html").write_text(html, encoding="utf-8")
 

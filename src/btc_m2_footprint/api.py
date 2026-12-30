@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -59,6 +59,13 @@ def create_app(cfg: M2Config | None = None, offline: bool = False, start_collect
 
     app = FastAPI(title="M2 BTC Footprint Hub", version="1.3.0", lifespan=lifespan)
     app.state.collector = collector
+
+    @app.middleware("http")
+    async def _no_store_static(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, must-revalidate"
+        return response
 
     if web_dir.exists():
         app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")

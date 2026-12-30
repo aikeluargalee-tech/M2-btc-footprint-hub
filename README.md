@@ -4,6 +4,7 @@ Home Footprint Platform: standalone, zero-API-key, strictly neutral real-time **
 
 - **Architecture Paper:** [docs/PAPER.md](docs/PAPER.md)
 - **Owner Notes & Reminders:** [docs/OWNER_NOTES.md](docs/OWNER_NOTES.md)
+- **Master AI Prompt (`M1 + M2`):** [docs/M1_M2_AI_SYSTEM_PROMPT.md](docs/M1_M2_AI_SYSTEM_PROMPT.md)
 
 ## Quick Start
 

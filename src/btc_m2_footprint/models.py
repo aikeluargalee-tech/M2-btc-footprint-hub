@@ -173,7 +173,7 @@ class FootprintEnvelope(BaseModel):
 
 class HealthStatus(BaseModel):
     service: str = "M2 BTC Footprint Hub"
-    version: str = "1.3.0"
+    version: str = "1.3.1"
     status: Literal["OK", "DEGRADED", "STALE", "OFFLINE"] = "STALE"
     symbol: str = "BTCUSDT"
     vendor: str = "BINANCE_VISION_SPOT"

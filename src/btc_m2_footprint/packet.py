@@ -1,8 +1,13 @@
-"""Neutral Markdown packet renderer for M2 BTC Footprint Hub V1.3 (UTC & SGT)."""
+"""Neutral Markdown packet renderer for M2 BTC Footprint Hub V1.3.1 (UTC & SGT)."""
 
 from __future__ import annotations
 
+import math
+
+from btc_m2_footprint.engine import _compute_value_area
 from btc_m2_footprint.models import FootprintEnvelope, HealthStatus
+
+MAX_MITIGATED_IN_PACKET = 5
 
 
 def _fmt_unf(val: bool | None) -> str:
@@ -30,6 +35,40 @@ def _fmt_p_delta(rel: str) -> str:
     }.get(rel, "FLAT")
 
 
+def _compute_window_vp_line(envelope: FootprintEnvelope) -> str | None:
+    tick_w = float(envelope.tick_width_usd or 10.0)
+    bins: dict[int, list[float]] = {}
+    total_vol = 0.0
+    for b in envelope.bars:
+        for row in b.levels:
+            idx = int(math.floor((row.bin_lo + 1e-6) / tick_w))
+            cell = bins.setdefault(idx, [0.0, 0.0])
+            cell[0] += row.bid_exec_btc
+            cell[1] += row.ask_exec_btc
+            total_vol += row.total_btc
+    if not bins or total_vol <= 0.0:
+        return None
+    poc_idx = max(bins.keys(), key=lambda i: bins[i][0] + bins[i][1])
+    poc_usd = (poc_idx + 0.5) * tick_w
+    va_lo_idx, va_hi_idx = _compute_value_area(bins, poc_idx, total_vol, 0.70)
+    val_usd = va_lo_idx * tick_w
+    vah_usd = (va_hi_idx + 1) * tick_w
+    closed_sum = sum(b.closed_minutes for b in envelope.bars)
+    live_sum = sum(b.live_minutes for b in envelope.bars)
+    expected_sum = sum(b.expected_minutes for b in envelope.bars)
+    all_complete = all(b.bar_coverage_state == "COMPLETE" for b in envelope.bars)
+    if all_complete:
+        cov_txt = f"{closed_sum}/{expected_sum}m CLOSED"
+    else:
+        live_part = f" + {live_sum} LIVE" if live_sum > 0 else ""
+        cov_txt = f"{closed_sum}/{expected_sum}m CLOSED{live_part} PARTIAL"
+    return (
+        f"- **Window VP ({len(envelope.bars)}×{envelope.timeframe}):** "
+        f"vwPOC=`${poc_usd:,.0f}` | 70% VA=`${val_usd:,.0f}`–`${vah_usd:,.0f}` | "
+        f"Vol=`{total_vol:.2f} BTC` | Coverage=`{cov_txt}`"
+    )
+
+
 def render_footprint_packet(envelope: FootprintEnvelope, health: HealthStatus) -> str:
     """Render a strictly neutral Footprint Markdown packet (m2_btc_footprint_v1 v1.3) with UTC & SGT timestamps."""
     scope_note = (
@@ -50,11 +89,16 @@ def render_footprint_packet(envelope: FootprintEnvelope, health: HealthStatus) -
         f"- **Venue / Symbol:** `{envelope.vendor}` · `{envelope.symbol}` | **Transport:** `{envelope.transport_state}` ({staleness_note}) | **Coverage:** `{envelope.coverage_status}`",
         f"- **Params:** TF=`{envelope.timeframe}` | Base=`${envelope.base_tick_usd:.0f}` → Tick=`${envelope.tick_width_usd:.0f}` | Imb Ratio=`{envelope.imbalance_ratio}x` | Min Imb Floor=`{envelope.min_imb_btc:.2f} BTC` | Scope=`{scope_note}`",
         f"- **Archive Today (UTC):** `{health.archived_1m_bars_today}` closed 1m buckets | **Minutes in RAM:** `{envelope.minutes_in_memory}`",
+    ]
+    vp_line = _compute_window_vp_line(envelope)
+    if vp_line:
+        lines.append(vp_line)
+    lines.extend([
         "",
         "## 1. Bar Summary (Neutral Executed Order-Flow Facts)",
         "| Open (UTC / SGT) | State (Coverage) | Close | Total BTC | Delta (Delta%) | P/Δ | Min/Max Delta (Fin) | bPOC (Rel / Shift / Conc%) | Ask/Bid Imb | Thin | Unf H/L |",
         "|---|---|---:|---:|---:|---|---|---|---:|---:|---|",
-    ]
+    ])
     for b in envelope.bars:
         unf = f"{_fmt_unf(b.unfinished_high)}/{_fmt_unf(b.unfinished_low)}"
         shift = f"{b.bpoc_shift_usd:+.0f}" if b.bpoc_shift_usd is not None else "N/A"
@@ -68,8 +112,16 @@ def render_footprint_packet(envelope: FootprintEnvelope, health: HealthStatus) -
             f"{b.ask_imbalance_count}/{b.bid_imbalance_count} | {b.thin_bins_count} | {unf} |"
         )
 
+    active_zones = [z for z in envelope.session_stacked_zones if z.state == "ACTIVE"]
+    mitigated_zones = sorted(
+        (z for z in envelope.session_stacked_zones if z.state == "MITIGATED"),
+        key=lambda z: (-(z.mitigated_at_ms or z.origin_open_ms), -z.origin_open_ms, -z.hi_usd),
+    )
+    shown_mitigated = mitigated_zones[:MAX_MITIGATED_IN_PACKET]
+    omitted_mitigated = len(mitigated_zones) - len(shown_mitigated)
+
     zone_lines: list[str] = []
-    for z in envelope.session_stacked_zones:
+    for z in active_zones + shown_mitigated:
         mit_txt = (
             f"mitigated=`{z.mitigated_at_utc}` / `{z.mitigated_at_sgt}`"
             if z.state == "MITIGATED" and z.mitigated_at_utc
@@ -79,6 +131,9 @@ def render_footprint_packet(envelope: FootprintEnvelope, health: HealthStatus) -
             f"- **`{z.state}`** | `{z.side}` | `${z.lo_usd:,.0f}`–`${z.hi_usd:,.0f}` | len=`{z.stack_len}` | "
             f"vol=`{z.total_btc:.3f} BTC` | origin=`{z.origin_open_utc}` / `{z.origin_open_sgt}` | {mit_txt}"
         )
+    if omitted_mitigated > 0:
+        zone_lines.append(f"- *(+{omitted_mitigated} older MITIGATED zones omitted)*")
+
     lines.extend(["", "## 2. Session Stacked Imbalances (Active & Mitigated; PARTIAL/FORMING excluded)"])
     lines.extend(zone_lines if zone_lines else ["- None in current session"])
 

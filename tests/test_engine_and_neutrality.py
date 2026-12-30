@@ -6,7 +6,7 @@ from btc_m2_footprint.engine import (
     rollup_footprint_bars,
     rollup_footprint_session,
 )
-from btc_m2_footprint.models import AggTrade, BaseMinuteBucket, DualTimestamp, FootprintEnvelope, HealthStatus
+from btc_m2_footprint.models import AggTrade, BaseMinuteBucket, DualTimestamp, FootprintEnvelope, HealthStatus, SessionStackedZone
 from btc_m2_footprint.neutrality import scan_neutrality
 from btc_m2_footprint.packet import render_footprint_packet
 
@@ -336,4 +336,53 @@ def test_price_delta_relation_factual_tags_and_neutrality():
     assert scan_neutrality(env.model_dump()) == []
     md = render_footprint_packet(env, hlth)
     assert "`UP/Δ-`" in md and "`DN/Δ+`" in md and "`ALIGN`" in md and "`FLAT`" in md
+    assert scan_neutrality(md) == []
+
+
+def test_packet_window_vp_parity_and_mitigated_cap():
+    base_ms = 1798761600000  # 2027-01-01 00:00:00 UTC
+    trades = [
+        AggTrade(agg_id=1, price=50000.0, qty_btc=2.0, ts_ms=base_ms + 1000, maker_is_bid=True),
+        AggTrade(agg_id=2, price=50015.0, qty_btc=5.0, ts_ms=base_ms + 2000, maker_is_bid=False),
+        AggTrade(agg_id=3, price=50025.0, qty_btc=1.0, ts_ms=base_ms + 3000, maker_is_bid=False),
+    ]
+    bars = aggregate_footprint_bars(trades, timeframe="5m", tick_width_usd=10.0, now_ms=base_ms + 400_000)
+    ts = DualTimestamp(
+        utc="2027-01-01T00:06:40Z",
+        sgt="2027-01-01T08:06:40+08:00",
+        epoch_ms=base_ms + 400_000,
+        display="2027-01-01 00:06:40 UTC | 2027-01-01 08:06:40 SGT",
+    )
+    zones = [
+        SessionStackedZone(
+            side="ask_dominant", lo_usd=49900.0, hi_usd=49930.0, stack_len=3, total_btc=12.0,
+            state="ACTIVE", origin_open_ms=base_ms - 300_000,
+            origin_open_utc="2026-12-31T23:55:00Z", origin_open_sgt="2027-01-01T07:55:00+08:00",
+        )
+    ]
+    for i in range(8):
+        mit_ms = base_ms - (i + 1) * 600_000
+        zones.append(
+            SessionStackedZone(
+                side="bid_dominant", lo_usd=50100.0 + i * 10, hi_usd=50130.0 + i * 10,
+                stack_len=3, total_btc=8.0, state="MITIGATED",
+                origin_open_ms=mit_ms - 300_000,
+                origin_open_utc=f"2026-12-31T22:{50 - i:02d}:00Z",
+                origin_open_sgt=f"2027-01-01T06:{50 - i:02d}:00+08:00",
+                mitigated_at_ms=mit_ms,
+                mitigated_at_utc=f"2026-12-31T23:{50 - i:02d}:00Z",
+                mitigated_at_sgt=f"2027-01-01T07:{50 - i:02d}:00+08:00",
+            )
+        )
+    env = FootprintEnvelope(
+        pack_no=7, transport_state="LIVE_WS", timeframe="5m", tick_width_usd=10.0,
+        bar_count=1, generated_at=ts, bars=bars, session_stacked_zones=zones,
+    )
+    hlth = HealthStatus(status="OK", transport_state="LIVE_WS", checked_at=ts)
+    md = render_footprint_packet(env, hlth)
+    assert "- **Window VP (1×5m):** vwPOC=`$50,015`" in md
+    assert "Vol=`8.00 BTC`" in md
+    assert md.count("**`ACTIVE`**") == 1
+    assert md.count("**`MITIGATED`**") == 5
+    assert "*(+3 older MITIGATED zones omitted)*" in md
     assert scan_neutrality(md) == []

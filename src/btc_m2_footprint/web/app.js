@@ -231,26 +231,41 @@ function renderHealth(h) {
   updateFreshnessUi();
 }
 
+function fmtZoneTs(utcIso, sgtIso, refUtcDate, refSgtDate) {
+  if (!utcIso || !sgtIso) return "—";
+  const uDate = utcIso.slice(0, 10);
+  const sDate = sgtIso.slice(0, 10);
+  const uPart = uDate !== refUtcDate ? `${uDate.slice(5)} ${utcIso.slice(11, 16)}Z` : `${utcIso.slice(11, 16)}Z`;
+  const sPart = sDate !== refSgtDate ? `${sDate.slice(5)} ${sgtIso.slice(11, 16)} SGT` : `${sgtIso.slice(11, 16)} SGT`;
+  return `${uPart} / ${sPart}`;
+}
+
 function renderSessionZones(zones) {
   const showMit = document.getElementById("chk-show-mitigated").checked;
-  const list = (zones || []).filter((z) => showMit || z.state === "ACTIVE");
+  const allZones = zones || [];
+  const mitCount = allZones.filter((z) => z.state === "MITIGATED").length;
+  const list = allZones.filter((z) => showMit || z.state === "ACTIVE");
   const el = document.getElementById("stack-list");
   if (!list.length) {
-    el.innerHTML = `<li class="muted">No ${showMit ? "" : "ACTIVE "}session stacked zones recorded (PARTIAL/FORMING bars excluded).</li>`;
+    const mitHint = !showMit && mitCount > 0 ? ` (${mitCount} MITIGATED hidden — tick Show MITIGATED to inspect.)` : "";
+    el.innerHTML = `<li class="muted">No ${showMit ? "" : "ACTIVE "}session stacked zones recorded (PARTIAL/FORMING bars excluded).${mitHint}</li>`;
     return;
   }
+  const refUtcDate = lastEnv?.generated_at?.utc?.slice(0, 10) || new Date().toISOString().slice(0, 10);
+  const refSgtDate = lastEnv?.generated_at?.sgt?.slice(0, 10) || refUtcDate;
   el.innerHTML = list.map((z) => {
     const stCls = z.state === "ACTIVE" ? "badge-ok" : "badge-neutral";
     const sideCls = z.side === "ask_dominant" ? "pos" : "neg";
+    const origTxt = fmtZoneTs(z.origin_open_utc, z.origin_open_sgt, refUtcDate, refSgtDate);
     const mitTxt = z.state === "MITIGATED" && z.mitigated_at_utc
-      ? ` · mitigated ${z.mitigated_at_utc.slice(11, 16)}Z / ${z.mitigated_at_sgt.slice(11, 16)} SGT`
+      ? ` · mitigated ${fmtZoneTs(z.mitigated_at_utc, z.mitigated_at_sgt, refUtcDate, refSgtDate)}`
       : ` · unmitigated`;
     return `<li class="${z.state === "MITIGATED" ? "zone-mitigated" : ""}">
       <span class="badge ${stCls}">${z.state}</span>
       <strong class="${sideCls}">${z.side}</strong>
       $${z.lo_usd.toFixed(0)}–$${z.hi_usd.toFixed(0)}
       (len=${z.stack_len}, vol=${z.total_btc.toFixed(3)} BTC)
-      · origin ${z.origin_open_utc.slice(11, 16)}Z / ${z.origin_open_sgt.slice(11, 16)} SGT${mitTxt}
+      · origin ${origTxt}${mitTxt}
     </li>`;
   }).join("");
 }

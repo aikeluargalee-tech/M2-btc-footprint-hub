@@ -30,8 +30,8 @@ def test_static_pages_build_v13_offline_and_neutral(tmp_path: Path):
 
     built_html = (out_dir / "index.html").read_text(encoding="utf-8")
     assert "window.M2_STATIC_MODE = true;" in built_html
-    assert "./app.js?v=1.3.0" in built_html
-    assert "./styles.css?v=1.3.0" in built_html
+    assert "./app.js?v=1.3.1" in built_html
+    assert "./styles.css?v=1.3.1" in built_html
 
     for jf in ("health.json", "footprint_1m.json", "footprint_5m.json", "footprint_15m.json", "footprint_30m.json", "footprint_1h.json"):
         payload = json.loads((out_dir / "data" / jf).read_text(encoding="utf-8"))
@@ -44,6 +44,7 @@ def test_static_pages_build_v13_offline_and_neutral(tmp_path: Path):
         md = (out_dir / "data" / mf).read_text(encoding="utf-8")
         assert "Pack #9" in md
         assert "v`1.3`" in md
+        assert "**Window VP (" in md
         assert "| P/Δ |" in md
         assert "STATIC_SNAPSHOT" in md
         assert "UTC" in md and "SGT (UTC+8)" in md

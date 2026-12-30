@@ -298,3 +298,42 @@ def test_persistent_session_stacked_zones_mitigation_and_partial_exclusion():
     assert len(zones_active) == 1
     assert zones_active[0].state == "ACTIVE"
     assert zones_active[0].mitigated_at_ms is None
+
+
+def test_price_delta_relation_factual_tags_and_neutrality():
+    base_ms = 1798761600000  # 2027-01-01 00:00:00 UTC
+
+    def make_bar(offset_min: int, o: float, c: float, bid_qty: float, ask_qty: float):
+        ts = base_ms + offset_min * 60_000 + 1000
+        tr = [
+            AggTrade(agg_id=offset_min * 10 + 1, price=o, qty_btc=bid_qty, ts_ms=ts, maker_is_bid=True),
+            AggTrade(agg_id=offset_min * 10 + 2, price=c, qty_btc=ask_qty, ts_ms=ts + 1000, maker_is_bid=False),
+        ]
+        return aggregate_footprint_bars(tr, timeframe="5m", tick_width_usd=10.0, now_ms=ts + 400_000)[0]
+
+    b_aligned = make_bar(0, 50000.0, 50020.0, 1.0, 3.0)       # up + positive delta
+    b_up_neg = make_bar(5, 50000.0, 50020.0, 3.0, 1.0)        # up + negative delta
+    b_dn_pos = make_bar(10, 50020.0, 50000.0, 1.0, 3.0)       # down + positive delta
+    b_flat = make_bar(15, 50010.0, 50010.0, 2.0, 2.0)         # flat close / zero delta
+
+    assert b_aligned.price_delta_relation == "aligned"
+    assert b_up_neg.price_delta_relation == "up_delta_neg"
+    assert b_dn_pos.price_delta_relation == "dn_delta_pos"
+    assert b_flat.price_delta_relation == "flat"
+
+    ts = DualTimestamp(
+        utc="2027-01-01T00:25:00Z",
+        sgt="2027-01-01T08:25:00+08:00",
+        epoch_ms=base_ms + 25 * 60_000,
+        display="2027-01-01 00:25:00 UTC | 2027-01-01 08:25:00 SGT",
+    )
+    env = FootprintEnvelope(
+        pack_no=1, transport_state="OFFLINE", timeframe="5m",
+        tick_width_usd=10.0, bar_count=4, generated_at=ts,
+        bars=[b_aligned, b_up_neg, b_dn_pos, b_flat],
+    )
+    hlth = HealthStatus(status="OFFLINE", transport_state="OFFLINE", checked_at=ts)
+    assert scan_neutrality(env.model_dump()) == []
+    md = render_footprint_packet(env, hlth)
+    assert "`UP/Δ-`" in md and "`DN/Δ+`" in md and "`ALIGN`" in md and "`FLAT`" in md
+    assert scan_neutrality(md) == []

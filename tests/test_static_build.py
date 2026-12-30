@@ -6,7 +6,7 @@ from btc_m2_footprint.neutrality import scan_neutrality
 from btc_m2_footprint.static_build import build_static_site
 
 
-def test_static_pages_build_v12_offline_and_neutral(tmp_path: Path):
+def test_static_pages_build_v13_offline_and_neutral(tmp_path: Path):
     out_dir = tmp_path / "site"
     summary = asyncio.run(build_static_site(out_dir=out_dir, offline=True, pack_no_override=9))
     assert summary["pack_no"] == 9
@@ -32,13 +32,14 @@ def test_static_pages_build_v12_offline_and_neutral(tmp_path: Path):
         payload = json.loads((out_dir / "data" / jf).read_text(encoding="utf-8"))
         assert payload["transport_state"] == "STATIC_SNAPSHOT"
         if jf.startswith("footprint_"):
-            assert payload["schema_version"] == "1.2"
+            assert payload["schema_version"] == "1.3"
         assert scan_neutrality(payload) == []
 
     for mf in ("packet_5m.md", "packet_1h.md"):
         md = (out_dir / "data" / mf).read_text(encoding="utf-8")
         assert "Pack #9" in md
-        assert "v`1.2`" in md
+        assert "v`1.3`" in md
+        assert "| P/Δ |" in md
         assert "STATIC_SNAPSHOT" in md
         assert "UTC" in md and "SGT (UTC+8)" in md
         assert scan_neutrality(md) == []

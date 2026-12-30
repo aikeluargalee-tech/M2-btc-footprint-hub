@@ -1,4 +1,4 @@
-"""Neutral Markdown packet renderer for M2 BTC Footprint Hub V1.2 (UTC & SGT)."""
+"""Neutral Markdown packet renderer for M2 BTC Footprint Hub V1.3 (UTC & SGT)."""
 
 from __future__ import annotations
 
@@ -21,8 +21,17 @@ def _fmt_imb_flags(bid_imb: bool, ask_imb: bool) -> str:
     return "-"
 
 
+def _fmt_p_delta(rel: str) -> str:
+    return {
+        "up_delta_neg": "UP/Δ-",
+        "dn_delta_pos": "DN/Δ+",
+        "flat": "FLAT",
+        "aligned": "ALIGN",
+    }.get(rel, "FLAT")
+
+
 def render_footprint_packet(envelope: FootprintEnvelope, health: HealthStatus) -> str:
-    """Render a strictly neutral Footprint Markdown packet (m2_btc_footprint_v1 v1.2) with UTC & SGT timestamps."""
+    """Render a strictly neutral Footprint Markdown packet (m2_btc_footprint_v1 v1.3) with UTC & SGT timestamps."""
     scope_note = (
         "primary (diagonal 3:1 imbalances meaningful)"
         if envelope.diagonal_imbalance_scope == "primary"
@@ -43,16 +52,17 @@ def render_footprint_packet(envelope: FootprintEnvelope, health: HealthStatus) -
         f"- **Archive Today (UTC):** `{health.archived_1m_bars_today}` closed 1m buckets | **Minutes in RAM:** `{envelope.minutes_in_memory}`",
         "",
         "## 1. Bar Summary (Neutral Executed Order-Flow Facts)",
-        "| Open (UTC / SGT) | State (Coverage) | Close | Total BTC | Delta (Delta%) | Min/Max Delta (Fin) | bPOC (Rel / Shift / Conc%) | Ask/Bid Imb | Thin | Unf H/L |",
-        "|---|---|---:|---:|---:|---|---|---:|---:|---|",
+        "| Open (UTC / SGT) | State (Coverage) | Close | Total BTC | Delta (Delta%) | P/Δ | Min/Max Delta (Fin) | bPOC (Rel / Shift / Conc%) | Ask/Bid Imb | Thin | Unf H/L |",
+        "|---|---|---:|---:|---:|---|---|---|---:|---:|---|",
     ]
     for b in envelope.bars:
         unf = f"{_fmt_unf(b.unfinished_high)}/{_fmt_unf(b.unfinished_low)}"
         shift = f"{b.bpoc_shift_usd:+.0f}" if b.bpoc_shift_usd is not None else "N/A"
         cov_txt = b.coverage_label or f"{b.minutes_covered}/{b.expected_minutes} {b.bar_coverage_state}"
+        p_delta = _fmt_p_delta(b.price_delta_relation)
         lines.append(
             f"| `{b.open_utc}` / `{b.open_sgt}` | {b.bar_state} ({cov_txt}) | "
-            f"${b.close_usd:,.2f} | {b.total_btc:.3f} | {b.delta_btc:+.3f} ({b.delta_pct:+.1f}%) | "
+            f"${b.close_usd:,.2f} | {b.total_btc:.3f} | {b.delta_btc:+.3f} ({b.delta_pct:+.1f}%) | `{p_delta}` | "
             f"{b.delta_min_btc:+.2f}/{b.delta_max_btc:+.2f} ({b.delta_finish_ratio:.2f}) | "
             f"${b.bpoc_usd:,.0f} ({b.bpoc_rel_pos:.2f} / {shift} / {b.bpoc_concentration_pct:.1f}%) | "
             f"{b.ask_imbalance_count}/{b.bid_imbalance_count} | {b.thin_bins_count} | {unf} |"

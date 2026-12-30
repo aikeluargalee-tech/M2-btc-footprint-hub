@@ -14,7 +14,7 @@ def project_root() -> Path:
 
 class ServiceCfg(BaseModel):
     name: str = "M2 BTC Footprint Hub"
-    version: str = "1.2.0"
+    version: str = "1.3.0"
     symbol: str = "BTCUSDT"
     vendor: str = "BINANCE_VISION_SPOT"
     timezone_internal: str = "UTC"

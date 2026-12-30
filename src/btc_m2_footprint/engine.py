@@ -1,4 +1,4 @@
-"""Pure deterministic 1m $5-bucket Footprint rollup engine (V1.2).
+"""Pure deterministic 1m $5-bucket Footprint rollup engine (V1.3).
 
 Record once at 1m ($5 base buckets), then roll up additively in milliseconds
 into 1m / 5m / 15m / 30m / 1h at any exact multiple of base_tick_usd.
@@ -16,6 +16,7 @@ from btc_m2_footprint.models import (
     DominanceFlag,
     FootprintBar,
     ImbalanceScope,
+    PriceDeltaRelation,
     PriceLevelRow,
     SessionStackedZone,
     StackedImbalance,
@@ -359,6 +360,14 @@ def rollup_footprint_session(
         bid_stacks, max_bid_stack = _find_stacks(levels_asc, "bid_dominant", stack_min_levels)
         unf_high = _native_extreme_unfinished(mins, high_px, is_high=True)
         unf_low = _native_extreme_unfinished(mins, low_px, is_high=False)
+        if close_px > open_px and delta_btc < 0.0:
+            p_delta_rel: PriceDeltaRelation = "up_delta_neg"
+        elif close_px < open_px and delta_btc > 0.0:
+            p_delta_rel = "dn_delta_pos"
+        elif abs(close_px - open_px) < 1e-6 or abs(delta_btc) < 1e-9:
+            p_delta_rel = "flat"
+        else:
+            p_delta_rel = "aligned"
 
         all_bars.append(
             FootprintBar(
@@ -408,6 +417,7 @@ def rollup_footprint_session(
                 stacked_imbalances=ask_stacks + bid_stacks,
                 unfinished_high=unf_high,
                 unfinished_low=unf_low,
+                price_delta_relation=p_delta_rel,
                 levels=list(reversed(levels_asc)),
             )
         )

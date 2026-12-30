@@ -8,7 +8,7 @@ from btc_m2_footprint.config_loader import load_config
 from btc_m2_footprint.neutrality import scan_neutrality
 
 
-def test_api_v12_end_to_end_and_archive_replay_offline(tmp_path: Path):
+def test_api_v13_end_to_end_and_archive_replay_offline(tmp_path: Path):
     cfg = load_config().model_copy(deep=True)
     cfg.storage.archive_dir = str(tmp_path / "fp_1m")
     app = create_app(cfg=cfg, offline=True, start_collector=True)
@@ -16,14 +16,15 @@ def test_api_v12_end_to_end_and_archive_replay_offline(tmp_path: Path):
     with TestClient(app) as client:
         r_html = client.get("/")
         assert r_html.status_code == 200
-        assert "V1.2" in r_html.text
+        assert "V1.3" in r_html.text
         assert "fp-strip-container" in r_html.text
-        assert "session-vp-rail" in r_html.text
+        assert "inp-ref-levels" in r_html.text
+        assert "vp-summary-bar" in r_html.text
 
         r_h = client.get("/api/health")
         assert r_h.status_code == 200
         hj = r_h.json()
-        assert hj["version"] == "1.2.0"
+        assert hj["version"] == "1.3.0"
         assert hj["staleness_threshold_seconds"] == 120
         assert hj["archived_1m_bars_today"] >= 1
         assert len(hj["archive_dates_available"]) == 1
@@ -33,8 +34,9 @@ def test_api_v12_end_to_end_and_archive_replay_offline(tmp_path: Path):
             r_fp = client.get(f"/api/footprint?tf={tf}&bars=6&tick={tick}")
             assert r_fp.status_code == 200
             fp = r_fp.json()
-            assert fp["schema_version"] == "1.2"
+            assert fp["schema_version"] == "1.3"
             assert "session_stacked_zones" in fp
+            assert "price_delta_relation" in fp["bars"][0]
             assert fp["bar_count"] >= 1
             assert scan_neutrality(fp) == []
 
@@ -54,9 +56,10 @@ def test_api_v12_end_to_end_and_archive_replay_offline(tmp_path: Path):
         r_pkt = client.get("/api/packet?tf=1h&bars=4&tick=50&format=md")
         assert r_pkt.status_code == 200
         assert "Pack #" in r_pkt.text
-        assert "v`1.2`" in r_pkt.text
+        assert "v`1.3`" in r_pkt.text
         assert "attenuated_two_way" in r_pkt.text
         assert "Imb (B/A)" in r_pkt.text
+        assert "| P/Δ |" in r_pkt.text
         assert scan_neutrality(r_pkt.text) == []
 
 

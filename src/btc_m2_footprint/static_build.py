@@ -1,4 +1,4 @@
-"""Static GitHub Pages snapshot builder for M2 BTC Footprint Hub V1.2.
+"""Static GitHub Pages snapshot builder for M2 BTC Footprint Hub V1.3.
 
 Exports 1m / 5m / 15m / 30m / 1h JSON envelopes + health.json + packet_5m.md + packet_1h.md
 without touching local data/footprint_1m/. Fails loudly on any neutrality violation.
@@ -109,7 +109,7 @@ async def build_static_site(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build static GitHub Pages snapshot for M2 BTC Footprint Hub V1.2")
+    parser = argparse.ArgumentParser(description="Build static GitHub Pages snapshot for M2 BTC Footprint Hub V1.3")
     parser.add_argument("--out-dir", default="site")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--pack-no", type=int, default=None)

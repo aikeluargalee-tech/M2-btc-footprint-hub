@@ -1,4 +1,4 @@
-# M2 — BTC Footprint Hub Blueprint (V1.2 — Home Footprint Platform)
+# M2 — BTC Footprint Hub Blueprint (V1.3 — Unified Single-Page Footprint Platform)
 
 - **Role:** Fast, neutral, real-time executed order-flow Footprint platform complementing `M1` (slow hourly structure/macro backbone).
 - **Single-Source Rollup Architecture:** Consumes one `btcusdt@aggTrade` stream and records closed **`1m` `$5`-resolution buckets** (`data/footprint_1m/YYYY-MM-DD.jsonl`, including native exchange-tick extreme volumes), rolling up additively in milliseconds to **`1m ($5)`**, **`5m ($10)`**, **`15m ($25)`**, **`30m ($25)`**, and **`1H ($50)`**.
@@ -11,4 +11,9 @@
   - Persistent, mitigation-aware session stacked zones (`ACTIVE` / `MITIGATED`, `PARTIAL`/`FORMING` bars excluded by default).
   - Explicit forming coverage (`4/5 CLOSED + 1 LIVE`, never `5/5 COMPLETE` while open) and native exchange-tick `Unf H/L` (`N/A` on legacy buckets).
   - Single **shared-Y-axis Footprint strip** with sticky right price rail, active-zone horizontal bands, independent left/right cell highlights, and reserved Phase 3 `session-vp-rail` slot.
+- **V1.3 Unified `/` Polish (Option B):**
+  - Strictly factual `price_delta_relation` (`aligned` | `up_delta_neg` | `dn_delta_pos` | `flat`) in models, engine, footer (`P/Δ`), and Markdown packets (`ALIGN` / `UP/Δ-` / `DN/Δ+` / `FLAT`).
+  - Thin OHLC candle spine mapped beside every bar column in the shared-Y-axis strip.
+  - Row-aligned Visible-Window Volume Profile rail (`Win VP` in `data-slot="session-vp-rail"`: `vwPOC`, 70% `VAH`/`VAL`, explicit fail-closed coverage badge).
+  - Lightweight comma-separated `Ref $` input (`localStorage`) drawing passive horizontal dashed lines without stretching the strip past `MAX_STRIP_ROWS = 160` (off-range prices summarized neutrally above the strip).
 - **Strict Neutrality & Time Standard:** Zero judgement words (`neutrality.py` enforced in CI). All timestamps strictly **`UTC` and `SGT (UTC+8)`**.

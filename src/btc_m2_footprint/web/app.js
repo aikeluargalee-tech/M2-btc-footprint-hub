@@ -2,11 +2,103 @@ const IS_STATIC = Boolean(window.M2_STATIC_MODE);
 const DEFAULT_TICK = { "1m": "5", "5m": "10", "15m": "25", "30m": "25", "1h": "50" };
 const STATIC_TIP = "Static 30m GitHub Pages snapshot; run python run.py on 127.0.0.1:8028 for live WebSocket, custom ticks & UTC date replay";
 const MAX_STRIP_ROWS = 160;
+const REF_STORAGE_KEY = "m2_ref_levels_v1";
 
 let lastHealth = null;
 let lastEnv = null;
 let lastDataEpochMs = null;
 let stalenessThresholdSec = 120;
+
+function parseRefLevels(raw) {
+  if (!raw || !raw.trim()) return [];
+  const nums = raw
+    .split(/[\s,;]+/)
+    .map((s) => Number(s.replace(/[$,]/g, "").trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  return [...new Set(nums)].sort((a, b) => b - a);
+}
+
+function fmtPDelta(rel) {
+  if (rel === "up_delta_neg") return `<span class="pd-up">UP/Δ-</span>`;
+  if (rel === "dn_delta_pos") return `<span class="pd-dn">DN/Δ+</span>`;
+  if (rel === "aligned") return `<span class="muted">ALIGN</span>`;
+  return `<span class="muted">FLAT</span>`;
+}
+
+function computeWindowVolumeProfile(bars, tickW, toIdx) {
+  const bins = new Map();
+  let totalVol = 0;
+  for (const b of bars) {
+    for (const r of (b.levels || [])) {
+      const idx = toIdx(r.bin_lo);
+      const cur = bins.get(idx) || { total: 0, delta: 0, bid: 0, ask: 0 };
+      cur.total += r.total_btc;
+      cur.delta += r.delta_btc;
+      cur.bid += r.bid_exec_btc;
+      cur.ask += r.ask_exec_btc;
+      bins.set(idx, cur);
+      totalVol += r.total_btc;
+    }
+  }
+  if (!bins.size || totalVol <= 0) return null;
+
+  let pocIdx = null;
+  let pocVol = -1;
+  let minI = Infinity;
+  let maxI = -Infinity;
+  for (const [idx, cell] of bins.entries()) {
+    if (idx < minI) minI = idx;
+    if (idx > maxI) maxI = idx;
+    if (cell.total > pocVol) {
+      pocVol = cell.total;
+      pocIdx = idx;
+    }
+  }
+
+  let covered = pocVol;
+  const target = totalVol * 0.70;
+  let loIdx = pocIdx;
+  let hiIdx = pocIdx;
+  while (covered < target && (loIdx > minI || hiIdx < maxI)) {
+    const upV = (bins.get(hiIdx + 1)?.total) || 0;
+    const dnV = (bins.get(loIdx - 1)?.total) || 0;
+    if (upV === 0 && dnV === 0) {
+      if (hiIdx < maxI) hiIdx += 1;
+      if (loIdx > minI) loIdx -= 1;
+      continue;
+    }
+    if (upV >= dnV && hiIdx < maxI) {
+      hiIdx += 1;
+      covered += upV;
+    } else if (loIdx > minI) {
+      loIdx -= 1;
+      covered += dnV;
+    } else {
+      break;
+    }
+  }
+
+  const closedSum = bars.reduce((s, b) => s + (b.closed_minutes ?? 0), 0);
+  const liveSum = bars.reduce((s, b) => s + (b.live_minutes ?? 0), 0);
+  const expectedSum = bars.reduce((s, b) => s + (b.expected_minutes ?? 0), 0);
+  const allComplete = bars.every((b) => b.bar_coverage_state === "COMPLETE");
+
+  return {
+    bins,
+    totalVol,
+    pocIdx,
+    pocVol,
+    pocUsd: (pocIdx + 0.5) * tickW,
+    vaLoIdx: loIdx,
+    vaHiIdx: hiIdx,
+    valUsd: loIdx * tickW,
+    vahUsd: (hiIdx + 1) * tickW,
+    closedSum,
+    liveSum,
+    expectedSum,
+    allComplete,
+  };
+}
 
 const fmtUtc = (d) =>
   new Intl.DateTimeFormat("en-GB", {
@@ -184,6 +276,8 @@ function renderFootprint(env) {
   const viewMode = document.getElementById("sel-view").value;
   const wrap = document.getElementById("fp-strip-container");
   const noteEl = document.getElementById("strip-note");
+  const vpBarEl = document.getElementById("vp-summary-bar");
+  const offRangeEl = document.getElementById("ref-offrange-note");
   const bars = env.bars || [];
   const sessionZones = env.session_stacked_zones || [];
   renderSessionZones(sessionZones);
@@ -192,6 +286,8 @@ function renderFootprint(env) {
   if (!bars.length) {
     wrap.innerHTML = `<div class="muted" style="padding:12px">Awaiting executed aggTrades…</div>`;
     noteEl.classList.add("hidden");
+    vpBarEl.classList.add("hidden");
+    offRangeEl.classList.add("hidden");
     return;
   }
 
@@ -218,7 +314,21 @@ function renderFootprint(env) {
   }
   if (!Number.isFinite(minIdx) || !Number.isFinite(maxIdx)) {
     wrap.innerHTML = `<div class="muted" style="padding:12px">No price bins in current window.</div>`;
+    vpBarEl.classList.add("hidden");
+    offRangeEl.classList.add("hidden");
     return;
+  }
+
+  // Visible-window Volume Profile (vwPOC & 70% VAH/VAL) computed across full visible bars before row cap
+  const vp = computeWindowVolumeProfile(bars, tickW, toIdx);
+  if (vp) {
+    const covBadge = vp.allComplete
+      ? `<span class="badge badge-ok">${vp.closedSum}/${vp.expectedSum}m CLOSED</span>`
+      : `<span class="badge badge-warn">${vp.closedSum}/${vp.expectedSum}m CLOSED${vp.liveSum > 0 ? ` + ${vp.liveSum} LIVE` : ""} PARTIAL</span>`;
+    vpBarEl.innerHTML = `<strong>Window VP (${bars.length}×${env.timeframe})</strong> ${covBadge} · vwPOC: <strong>$${vp.pocUsd.toFixed(0)}</strong> · 70% VA: <strong>$${vp.valUsd.toFixed(0)}–$${vp.vahUsd.toFixed(0)}</strong> · Vol: <strong>${vp.totalVol.toFixed(2)} BTC</strong>`;
+    vpBarEl.classList.remove("hidden");
+  } else {
+    vpBarEl.classList.add("hidden");
   }
 
   const fullSpan = maxIdx - minIdx + 1;
@@ -234,11 +344,35 @@ function renderFootprint(env) {
     noteEl.classList.add("hidden");
   }
 
+  // Guardrail: passive Ref $ lines NEVER stretch minIdx/maxIdx beyond the bar strip
+  const refInput = document.getElementById("inp-ref-levels");
+  const refPrices = parseRefLevels(refInput ? refInput.value : "");
+  const refRowLabels = new Map();
+  const offRange = [];
+  for (const px of refPrices) {
+    const ri = toIdx(px);
+    if (ri > maxIdx) {
+      offRange.push(`$${px.toLocaleString("en-US", { maximumFractionDigits: 2 })} (above)`);
+    } else if (ri < minIdx) {
+      offRange.push(`$${px.toLocaleString("en-US", { maximumFractionDigits: 2 })} (below)`);
+    } else {
+      const existing = refRowLabels.get(ri) || [];
+      existing.push(px);
+      refRowLabels.set(ri, existing);
+    }
+  }
+  if (offRange.length) {
+    offRangeEl.textContent = `Off-range Ref $ (omitted to keep Y-axis bounded): ${offRange.join(", ")}`;
+    offRangeEl.classList.remove("hidden");
+  } else {
+    offRangeEl.classList.add("hidden");
+  }
+
   const activeZones = sessionZones.filter((z) => z.state === "ACTIVE");
   const showImb = env.diagonal_imbalance_scope === "primary";
   const subLabels = viewMode === "delta_vol"
-    ? `<div class="sub-hdr"><span>Δ</span><span>Vol</span></div>`
-    : `<div class="sub-hdr"><span>Bid</span><span>Ask</span></div>`;
+    ? `<div class="sub-hdr"><span class="sp-hdr"></span><span>Δ</span><span>Vol</span></div>`
+    : `<div class="sub-hdr"><span class="sp-hdr"></span><span>Bid</span><span>Ask</span></div>`;
 
   const theadCols = bars.map((b) => {
     const covCls = b.bar_coverage_state === "COMPLETE" ? "badge-ok" : "badge-warn";
@@ -257,8 +391,9 @@ function renderFootprint(env) {
   for (let idx = maxIdx; idx >= minIdx; idx--) {
     const binLo = idx * tickW;
     const binHi = (idx + 1) * tickW;
+    const hasRefLine = refRowLabels.has(idx);
+    const refTitle = hasRefLine ? ` title="Ref $: ${refRowLabels.get(idx).map((p) => "$" + p).join(", ")}"` : "";
 
-    // Determine if any active zone spans this price bin on the price rail
     const railAsk = activeZones.some((z) => z.side === "ask_dominant" && binLo >= z.lo_usd - 1e-6 && binHi <= z.hi_usd + 1e-6);
     const railBid = activeZones.some((z) => z.side === "bid_dominant" && binLo >= z.lo_usd - 1e-6 && binHi <= z.hi_usd + 1e-6);
 
@@ -273,10 +408,19 @@ function renderFootprint(env) {
       const zoneCls = [
         zoneAsk ? "zone-ask-active" : "",
         zoneBid ? "zone-bid-active" : "",
+        hasRefLine ? "ref-line-row" : "",
       ].filter(Boolean).join(" ");
 
+      // Thin OHLC candle spine mapped to the shared Y-axis
+      const bodyLo = Math.min(b.open_usd, b.close_usd);
+      const bodyHi = Math.max(b.open_usd, b.close_usd);
+      const inWick = b.high_usd >= binLo - 1e-6 && b.low_usd < binHi + 1e-6;
+      const inBody = (bodyHi >= binLo - 1e-6 && bodyLo < binHi + 1e-6) || (Math.abs(b.open_usd - b.close_usd) < 1e-6 && toIdx(b.open_usd) === idx);
+      const spDir = b.close_usd > b.open_usd ? "sp-up" : (b.close_usd < b.open_usd ? "sp-dn" : "sp-flat");
+      const spineHtml = `<span class="spine">${inWick ? `<i class="sp-wick ${spDir}"></i>` : ""}${inBody ? `<i class="sp-body ${spDir}"></i>` : ""}</span>`;
+
       if (!r) {
-        return `<td class="fp-cell empty-cell ${zoneCls}"></td>`;
+        return `<td class="fp-cell empty-cell ${zoneCls}"${refTitle}><div class="cell-inner">${spineHtml}<span class="c1"></span><span class="c2"></span></div></td>`;
       }
       const pct = Math.min(100, (r.total_btc / barMaps[bi].maxVol) * 100);
       const heatBg = r.delta_btc >= 0 ? "rgba(34,197,94,0.14)" : "rgba(239,68,68,0.14)";
@@ -295,37 +439,57 @@ function renderFootprint(env) {
         ? `<span class="c2">${r.total_btc.toFixed(2)}</span>`
         : `<span class="c2 ${hasAskImb ? "ask-imb" : ""}">${r.ask_exec_btc.toFixed(2)}</span>`;
 
-      return `<td class="${cellCls}"><div class="cell-inner"><span class="heat" style="width:${pct.toFixed(1)}%;background:${heatBg}"></span>${leftHtml}${rightHtml}</div></td>`;
+      return `<td class="${cellCls}"${refTitle}><div class="cell-inner"><span class="heat" style="width:${pct.toFixed(1)}%;background:${heatBg}"></span>${spineHtml}${leftHtml}${rightHtml}</div></td>`;
     }).join("");
 
     const railCls = [
       "price-rail", "mono",
       railAsk ? "zone-ask-active" : "",
       railBid ? "zone-bid-active" : "",
+      hasRefLine ? "ref-line-row ref-rail-mark" : "",
     ].filter(Boolean).join(" ");
-    rowsHtml.push(`<tr>${cells}<td class="${railCls}">$${binLo.toFixed(0)}</td></tr>`);
+
+    // Row-aligned Visible-Window Volume Profile rail cell
+    const vpCell = vp ? vp.bins.get(idx) : null;
+    const isVpPoc = vp && idx === vp.pocIdx;
+    const inVpVa = vp && idx >= vp.vaLoIdx && idx <= vp.vaHiIdx;
+    const vpPct = vpCell && vp && vp.pocVol > 0 ? Math.min(100, (vpCell.total / vp.pocVol) * 100) : 0;
+    const vpBg = vpCell && vpCell.delta >= 0 ? "rgba(34,197,94,0.28)" : "rgba(239,68,68,0.28)";
+    const vpCls = [
+      "vp-rail", "mono",
+      isVpPoc ? "vp-is-poc" : "",
+      inVpVa ? "vp-in-va" : "",
+      hasRefLine ? "ref-line-row" : "",
+    ].filter(Boolean).join(" ");
+    const vpInner = vpCell
+      ? `<div class="vp-inner"><span class="vp-bar" style="width:${vpPct.toFixed(1)}%;background:${vpBg}"></span><span class="vp-val">${vpCell.total.toFixed(1)}</span></div>`
+      : `<div class="vp-inner"><span class="vp-val muted"></span></div>`;
+
+    rowsHtml.push(`<tr>${cells}<td class="${railCls}"${refTitle}>$${binLo.toFixed(0)}</td><td class="${vpCls}">${vpInner}</td></tr>`);
   }
 
-  const footerRow = (label, fn) =>
-    `<tr>${bars.map((b) => `<td class="tf-cell mono">${fn(b)}</td>`).join("")}<th class="price-rail tf-label mono">${label}</th></tr>`;
+  const vpFoot = (txt) => `<td class="vp-rail tf-vp mono">${txt}</td>`;
+  const footerRow = (label, fn, vpTxt = "") =>
+    `<tr>${bars.map((b) => `<td class="tf-cell mono">${fn(b)}</td>`).join("")}<th class="price-rail tf-label mono">${label}</th>${vpFoot(vpTxt)}</tr>`;
 
   const tfootHtml = [
-    footerRow("Vol", (b) => `<strong>${b.total_btc.toFixed(2)}</strong>`),
+    footerRow("Vol", (b) => `<strong>${b.total_btc.toFixed(2)}</strong>`, vp ? `<strong>${vp.totalVol.toFixed(1)}</strong>` : ""),
     footerRow("Δ / Δ%", (b) => `<span class="${b.delta_btc >= 0 ? "pos" : "neg"}">${b.delta_btc >= 0 ? "+" : ""}${b.delta_btc.toFixed(2)} (${b.delta_pct.toFixed(1)}%)</span>`),
+    footerRow("P/Δ", (b) => fmtPDelta(b.price_delta_relation)),
     footerRow("Δ Min/Max", (b) => `${b.delta_min_btc.toFixed(1)} / ${b.delta_max_btc.toFixed(1)}`),
     footerRow("Δ Fin", (b) => `${b.delta_finish_ratio.toFixed(2)}`),
     footerRow("bPOC", (b) => {
       const sh = b.bpoc_shift_usd != null ? ` (${b.bpoc_shift_usd >= 0 ? "+" : ""}${b.bpoc_shift_usd.toFixed(0)})` : "";
       return `<strong>$${b.bpoc_usd.toFixed(0)}</strong>${sh}`;
-    }),
-    footerRow("Conc/Rel", (b) => `${b.bpoc_concentration_pct.toFixed(0)}% / ${b.bpoc_rel_pos.toFixed(2)}`),
-    footerRow("CVD", (b) => `${b.cumulative_delta_btc >= 0 ? "+" : ""}${b.cumulative_delta_btc.toFixed(1)}`),
-    footerRow("Thin/Unf", (b) => `${b.thin_bins_count} | ${fmtUnf(b.unfinished_high)}/${fmtUnf(b.unfinished_low)}`),
+    }, vp ? `<strong>$${vp.pocUsd.toFixed(0)}</strong>` : ""),
+    footerRow("Conc/Rel", (b) => `${b.bpoc_concentration_pct.toFixed(0)}% / ${b.bpoc_rel_pos.toFixed(2)}`, vp ? `VA $${vp.valUsd.toFixed(0)}` : ""),
+    footerRow("CVD", (b) => `${b.cumulative_delta_btc >= 0 ? "+" : ""}${b.cumulative_delta_btc.toFixed(1)}`, vp ? `–$${vp.vahUsd.toFixed(0)}` : ""),
+    footerRow("Thin/Unf", (b) => `${b.thin_bins_count} | ${fmtUnf(b.unfinished_high)}/${fmtUnf(b.unfinished_low)}`, vp ? (vp.allComplete ? "OK" : "PART") : ""),
     footerRow("Imb A/B", (b) => `${b.ask_imbalance_count} / ${b.bid_imbalance_count}`),
   ].join("");
 
   wrap.innerHTML = `<table class="fp-table">
-    <thead><tr>${theadCols}<th class="price-rail rail-head mono">Price ($)</th></tr></thead>
+    <thead><tr>${theadCols}<th class="price-rail rail-head mono">Price ($)</th><th class="vp-rail vp-rail-head mono" data-slot="session-vp-rail">Win VP</th></tr></thead>
     <tbody>${rowsHtml.join("")}</tbody>
     <tfoot>${tfootHtml}</tfoot>
   </table>`;
@@ -381,6 +545,20 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("chk-show-mitigated").addEventListener("change", () => {
     if (lastEnv) renderSessionZones(lastEnv.session_stacked_zones || []);
   });
+
+  const inpRef = document.getElementById("inp-ref-levels");
+  if (inpRef) {
+    try {
+      const saved = localStorage.getItem(REF_STORAGE_KEY);
+      if (saved) inpRef.value = saved;
+    } catch (_) {}
+    const onRefChange = () => {
+      try { localStorage.setItem(REF_STORAGE_KEY, inpRef.value); } catch (_) {}
+      if (lastEnv) renderFootprint(lastEnv);
+    };
+    inpRef.addEventListener("input", onRefChange);
+    inpRef.addEventListener("change", onRefChange);
+  }
 
   ["sel-date", "sel-tick", "sel-view", "sel-bars"].forEach((id) =>
     document.getElementById(id).addEventListener("change", fetchAll)

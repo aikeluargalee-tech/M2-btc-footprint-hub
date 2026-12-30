@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 neutral models for M2 BTC Footprint Hub V1.2."""
+"""Strict Pydantic v2 neutral models for M2 BTC Footprint Hub V1.3."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ BarState = Literal["CLOSED", "FORMING"]
 CoverageState = Literal["COMPLETE", "PARTIAL"]
 ImbalanceScope = Literal["primary", "attenuated_two_way"]
 DominanceFlag = Literal["none", "ask_dominant", "bid_dominant", "dual_dominant"]
+PriceDeltaRelation = Literal["aligned", "up_delta_neg", "dn_delta_pos", "flat"]
 ZoneState = Literal["ACTIVE", "MITIGATED"]
 TimeframeType = Literal["1m", "5m", "15m", "30m", "1h"]
 
@@ -141,12 +142,13 @@ class FootprintBar(BaseModel):
     stacked_imbalances: list[StackedImbalance] = Field(default_factory=list)
     unfinished_high: bool | None = None
     unfinished_low: bool | None = None
+    price_delta_relation: PriceDeltaRelation = "flat"
     levels: list[PriceLevelRow] = Field(default_factory=list)
 
 
 class FootprintEnvelope(BaseModel):
     schema_name: str = "m2_btc_footprint_v1"
-    schema_version: str = "1.2"
+    schema_version: str = "1.3"
     pack_no: int = 0
     symbol: str = "BTCUSDT"
     vendor: str = "BINANCE_VISION_SPOT"
@@ -171,7 +173,7 @@ class FootprintEnvelope(BaseModel):
 
 class HealthStatus(BaseModel):
     service: str = "M2 BTC Footprint Hub"
-    version: str = "1.2.0"
+    version: str = "1.3.0"
     status: Literal["OK", "DEGRADED", "STALE", "OFFLINE"] = "STALE"
     symbol: str = "BTCUSDT"
     vendor: str = "BINANCE_VISION_SPOT"

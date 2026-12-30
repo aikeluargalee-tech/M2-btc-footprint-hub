@@ -1,4 +1,4 @@
-# M2 — BTC Footprint Hub (`btc-m2-footprint-hub` V1.2)
+# M2 — BTC Footprint Hub (`btc-m2-footprint-hub` V1.3)
 
 Home Footprint Platform: standalone, zero-API-key, strictly neutral real-time **Binance Spot `BTCUSDT` Footprint** hub built on a single **`1m` `$5`-bucket rollup engine** powering **`1m`, `5m`, `15m`, `30m`, and `1H`**.
 
@@ -12,7 +12,7 @@ python -m pip install -e ".[dev]"
 python run.py --host 127.0.0.1 --port 8028
 ```
 
-Open **`http://127.0.0.1:8028`** for the live **shared-Y-axis Footprint strip** (`Bid × Ask` & `Net Delta | Vol`), independent `bid_imb` / `ask_imb` flags, active/mitigated session stacked zones, fail-closed staleness badges, and UTC date replay.
+Open **`http://127.0.0.1:8028`** for the live **shared-Y-axis Footprint strip** with thin **OHLC candle spines**, row-aligned **Visible-Window Volume Profile (`Win VP`)**, passive **`Ref $`** dashed lines, neutral **`P/Δ`** relation tags, independent `bid_imb` / `ask_imb` flags, active/mitigated session stacked zones, fail-closed staleness badges, and UTC date replay.
 
 ## Endpoints
 

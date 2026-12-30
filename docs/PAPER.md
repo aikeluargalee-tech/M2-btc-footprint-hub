@@ -1,8 +1,8 @@
-# M2: BTC Footprint Hub — Architecture & Protocol Paper (`m2_btc_footprint_v1` v1.2)
+# M2: BTC Footprint Hub — Architecture & Protocol Paper (`m2_btc_footprint_v1` v1.3)
 
 ## Abstract
 
-**M2: BTC Footprint Hub** (`btc-m2-footprint-hub` v`1.2.0`, repository `M2-btc-footprint-hub`) is a standalone, zero-API-key, strictly neutral real-time **Binance Spot `BTCUSDT` Footprint platform**. It solves the fundamental cadence mismatch between slow hourly market-structure hubs (such as `M1`) and fast executed order-flow Footprints by consuming a single live `btcusdt@aggTrade` WebSocket stream, recording completed **`1m` `$5`-resolution base buckets** in UTC-partitioned JSONL (`data/footprint_1m/YYYY-MM-DD.jsonl`), and rolling them up additively in milliseconds into **`1m ($5)`**, **`5m ($10)`**, **`15m ($25)`**, **`30m ($25)`**, and **`1h ($50)`**. All telemetry enforces strict lexical neutrality (`neutrality.py`) and dual **`UTC` / `SGT (UTC+8)`** timestamp pinning (`time_utils.py`).
+**M2: BTC Footprint Hub** (`btc-m2-footprint-hub` v`1.3.0`, repository `M2-btc-footprint-hub`) is a standalone, zero-API-key, strictly neutral real-time **Binance Spot `BTCUSDT` Footprint platform**. It solves the fundamental cadence mismatch between slow hourly market-structure hubs (such as `M1`) and fast executed order-flow Footprints by consuming a single live `btcusdt@aggTrade` WebSocket stream, recording completed **`1m` `$5`-resolution base buckets** in UTC-partitioned JSONL (`data/footprint_1m/YYYY-MM-DD.jsonl`), and rolling them up additively in milliseconds into **`1m ($5)`**, **`5m ($10)`**, **`15m ($25)`**, **`30m ($25)`**, and **`1h ($50)`**. All telemetry enforces strict lexical neutrality (`neutrality.py`) and dual **`UTC` / `SGT (UTC+8)`** timestamp pinning (`time_utils.py`).
 
 ---
 
@@ -81,8 +81,8 @@ For each sorted price bin `idx` within `[min_i, max_i]`, comparing against diago
 
 ## 4. Data Contract, Neutrality & Time Standards
 
-- **Schema:** `m2_btc_footprint_v1` v`1.2` (`src/btc_m2_footprint/models.py`).
-- **Core Pydantic v2 Models:** `DualTimestamp`, `AggTrade`, `BaseMinuteBucket` (with optional native extreme volumes), `PriceLevelRow` (`bid_imb`, `ask_imb`, derived `imbalance_flag`), `StackedImbalance`, `SessionStackedZone` (`ACTIVE` | `MITIGATED`), `FootprintBar` (`closed_minutes`, `live_minutes`, `coverage_label`, nullable `unfinished_high`/`unfinished_low`), `FootprintEnvelope`, `HealthStatus`.
+- **Schema:** `m2_btc_footprint_v1` v`1.3` (`src/btc_m2_footprint/models.py`).
+- **Core Pydantic v2 Models:** `DualTimestamp`, `AggTrade`, `BaseMinuteBucket` (with optional native extreme volumes), `PriceLevelRow` (`bid_imb`, `ask_imb`, derived `imbalance_flag`), `StackedImbalance`, `SessionStackedZone` (`ACTIVE` | `MITIGATED`), `FootprintBar` (`closed_minutes`, `live_minutes`, `coverage_label`, nullable `unfinished_high`/`unfinished_low`, `price_delta_relation`), `FootprintEnvelope`, `HealthStatus`.
 - **Forbidden Neutrality Regex (`neutrality.py`):**
   `\b(buy|sell|bullish|bearish|verdict|signal|long_buildup|short_buildup|accumulate|distribute)\b` (case-insensitive), recursively scanning all dictionary keys, string values, lists, and rendered Markdown.
 - **Timezone Module (`time_utils.py`):** Pins `UTC = timezone.utc` and `SGT = timezone(timedelta(hours=8), name="SGT")`. `dual_timestamp()` outputs `utc`, `sgt`, `epoch_ms`, and `display` (`YYYY-MM-DD HH:MM:SS UTC | YYYY-MM-DD HH:MM:SS SGT`).

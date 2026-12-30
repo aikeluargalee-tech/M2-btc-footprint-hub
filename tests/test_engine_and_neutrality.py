@@ -4,8 +4,9 @@ from btc_m2_footprint.engine import (
     aggregate_footprint_bars,
     build_base_minute_buckets,
     rollup_footprint_bars,
+    rollup_footprint_session,
 )
-from btc_m2_footprint.models import AggTrade, DualTimestamp, FootprintEnvelope, HealthStatus
+from btc_m2_footprint.models import AggTrade, BaseMinuteBucket, DualTimestamp, FootprintEnvelope, HealthStatus
 from btc_m2_footprint.neutrality import scan_neutrality
 from btc_m2_footprint.packet import render_footprint_packet
 
@@ -35,7 +36,7 @@ def test_diagonal_imbalances_stacked_bpoc_and_unfinished():
     assert b.ask_imbalance_count >= 3
     assert b.max_ask_stack >= 3
     assert b.bpoc_usd == 50035.0
-    assert b.unfinished_low is True
+    assert b.unfinished_low is False
     assert b.unfinished_high is False
     assert b.bpoc_concentration_pct > 0.0
     assert b.delta_max_btc >= b.delta_btc >= b.delta_min_btc
@@ -134,3 +135,166 @@ def test_edge_bins_never_trigger_false_diagonal_imbalance():
     assert bot_lvl.bin_lo == 48450.0 and bot_lvl.imbalance_flag != "ask_dominant"
     # Interior bin with zero diagonal neighbors: ask_v (12) > bid_v (10) -> ask_dominant, never bid_dominant
     assert mid_lvl.bin_lo == 48750.0 and mid_lvl.imbalance_flag == "ask_dominant"
+
+
+def test_dual_simultaneous_imbalances_do_not_cancel_and_preserve_stacks():
+    base_ms = 1798761600000  # 2027-01-01 00:00:00 UTC
+    trades = [
+        AggTrade(agg_id=1, price=50002.0, qty_btc=0.4, ts_ms=base_ms + 1000, maker_is_bid=True),
+        AggTrade(agg_id=2, price=50005.0, qty_btc=0.1, ts_ms=base_ms + 1100, maker_is_bid=False),
+        # bin 1 ($50,010): ask=2.0 (>= 0.4*3=1.2), bid=10.0 (>= next_ask 2.0*3=6.0) -> BOTH flags!
+        AggTrade(agg_id=3, price=50012.0, qty_btc=10.0, ts_ms=base_ms + 2000, maker_is_bid=True),
+        AggTrade(agg_id=4, price=50015.0, qty_btc=2.0, ts_ms=base_ms + 2100, maker_is_bid=False),
+        # bin 2 ($50,020): ask=2.0 (keeps bin 1 bid_imb true vs next_ask=2.0)
+        AggTrade(agg_id=5, price=50022.0, qty_btc=0.5, ts_ms=base_ms + 3000, maker_is_bid=True),
+        AggTrade(agg_id=6, price=50025.0, qty_btc=2.0, ts_ms=base_ms + 3100, maker_is_bid=False),
+        # bin 3 ($50,030): ask=2.5 (>= 0.5*3=1.5), bid=0.5
+        AggTrade(agg_id=7, price=50032.0, qty_btc=0.5, ts_ms=base_ms + 4000, maker_is_bid=True),
+        AggTrade(agg_id=8, price=50035.0, qty_btc=2.5, ts_ms=base_ms + 4100, maker_is_bid=False),
+        # bin 4 ($50,040): ask=2.5 (>= 0.5*3=1.5), bid=0.5
+        AggTrade(agg_id=9, price=50042.0, qty_btc=0.5, ts_ms=base_ms + 5000, maker_is_bid=True),
+        AggTrade(agg_id=10, price=50045.0, qty_btc=2.5, ts_ms=base_ms + 5100, maker_is_bid=False),
+    ]
+    bars = aggregate_footprint_bars(
+        trades, timeframe="5m", tick_width_usd=10.0, imbalance_ratio=3.0, min_imb_btc=1.5, stack_min_levels=3, now_ms=base_ms + 400_000
+    )
+    b = bars[0]
+    by_lo = {row.bin_lo: row for row in b.levels}
+    # $50,010 is BOTH ask_imb (2.0 >= 0.4*3) AND bid_imb (10.0 >= 2.0*3) -> dual_dominant!
+    assert by_lo[50010.0].ask_imb is True
+    assert by_lo[50010.0].bid_imb is True
+    assert by_lo[50010.0].imbalance_flag == "dual_dominant"
+    assert b.ask_imbalance_count >= 3
+    assert b.bid_imbalance_count >= 1
+
+
+def test_min_imb_btc_volume_floor_blocks_dust():
+    base_ms = 1798761600000
+    trades = [
+        AggTrade(agg_id=1, price=50002.0, qty_btc=0.01, ts_ms=base_ms + 1000, maker_is_bid=True),
+        AggTrade(agg_id=2, price=50015.0, qty_btc=0.04, ts_ms=base_ms + 2000, maker_is_bid=False),  # 4x ratio, but dust!
+        AggTrade(agg_id=3, price=50022.0, qty_btc=0.04, ts_ms=base_ms + 3000, maker_is_bid=True),
+        AggTrade(agg_id=4, price=50035.0, qty_btc=0.50, ts_ms=base_ms + 4000, maker_is_bid=False),  # 12.5x ratio, < 1.5 BTC floor
+    ]
+    bars = aggregate_footprint_bars(
+        trades, timeframe="5m", tick_width_usd=10.0, imbalance_ratio=3.0, min_imb_btc=1.5, now_ms=base_ms + 400_000
+    )
+    b = bars[0]
+    assert b.ask_imbalance_count == 0
+    assert b.bid_imbalance_count == 0
+    assert all(not r.ask_imb and not r.bid_imb for r in b.levels)
+
+
+def test_forming_bar_coverage_and_native_tick_unfinished_fail_closed():
+    base_ms = 1798761600000  # 2027-01-01 00:00:00 UTC
+    trades: list[AggTrade] = []
+    aid = 1
+    # Populate all 5 minutes of 00:00-00:04 UTC
+    for m in range(5):
+        ts = base_ms + m * 60_000 + 10_000
+        trades.append(AggTrade(agg_id=aid, price=50000.0, qty_btc=1.0, ts_ms=ts, maker_is_bid=True))
+        aid += 1
+        trades.append(AggTrade(agg_id=aid, price=50008.0, qty_btc=1.0, ts_ms=ts + 1000, maker_is_bid=False))
+        aid += 1
+    # Now check while minute 5 (00:04) is STILL OPEN (ref = base_ms + 4m30s)
+    mins = build_base_minute_buckets(trades, base_tick_usd=5.0)
+    bars_forming = rollup_footprint_bars(mins, timeframe="5m", tick_width_usd=10.0, now_ms=base_ms + 270_000)
+    bf = bars_forming[0]
+    assert bf.bar_state == "FORMING"
+    assert bf.closed_minutes == 4
+    assert bf.live_minutes == 1
+    assert bf.bar_coverage_state == "PARTIAL"
+    assert bf.coverage_label == "4/5 CLOSED + 1 LIVE"
+    # Native tick $50,008 only had ask_exec (no bid_exec at exact 50008.0) -> finished high (False)
+    # Native tick $50,000 only had bid_exec (no ask_exec at exact 50000.0) -> finished low (False)
+    assert bf.unfinished_high is False
+    assert bf.unfinished_low is False
+
+    # Legacy bucket without native extreme fields must fail closed to None
+    legacy_min = BaseMinuteBucket(
+        open_ms=base_ms,
+        close_ms=base_ms + 59_999,
+        open_utc="2027-01-01T00:00:00Z",
+        open_sgt="2027-01-01T08:00:00+08:00",
+        open_usd=50000.0,
+        high_usd=50010.0,
+        low_usd=49990.0,
+        close_usd=50005.0,
+        trade_count=2,
+        bid_exec_btc=1.0,
+        ask_exec_btc=1.0,
+        delta_btc=0.0,
+        delta_min_btc=-1.0,
+        delta_max_btc=1.0,
+        bins={"10000": [1.0, 1.0]},
+    )
+    legacy_bar = rollup_footprint_bars([legacy_min], timeframe="5m", tick_width_usd=10.0, now_ms=base_ms + 400_000)[0]
+    assert legacy_bar.unfinished_high is None
+    assert legacy_bar.unfinished_low is None
+
+
+def test_persistent_session_stacked_zones_mitigation_and_partial_exclusion():
+    base_ms = 1798761600000  # 2027-01-01 00:00:00 UTC
+    trades: list[AggTrade] = []
+    aid = 1
+
+    def add_trade(bar_idx: int, min_off: int, px: float, qty: float, maker_is_bid: bool):
+        nonlocal aid
+        ts = base_ms + (bar_idx * 5 + min_off) * 60_000 + 5000
+        trades.append(AggTrade(agg_id=aid, price=px, qty_btc=qty, ts_ms=ts, maker_is_bid=maker_is_bid))
+        aid += 1
+
+    # Bar 0 (COMPLETE 5/5): creates a 3-level ask_dominant stack at $50,010–$50,040
+    for m in range(5):
+        add_trade(0, m, 50002.0, 0.1, True)
+        add_trade(0, m, 50015.0, 1.0, False)
+        add_trade(0, m, 50012.0, 0.1, True)
+        add_trade(0, m, 50025.0, 1.0, False)
+        add_trade(0, m, 50022.0, 0.1, True)
+        add_trade(0, m, 50035.0, 1.0, False)
+
+    # Bar 1 (COMPLETE 5/5): stays above $50,040 -> zone stays ACTIVE
+    for m in range(5):
+        add_trade(1, m, 50060.0, 0.5, False)
+        add_trade(1, m, 50055.0, 0.5, True)
+
+    # Bar 2 (COMPLETE 5/5): trades down to $50,005 (<= lo_usd $50,010) -> zone becomes MITIGATED
+    for m in range(5):
+        add_trade(2, m, 50005.0, 0.5, True)
+        add_trade(2, m, 50045.0, 0.5, False)
+
+    # Bar 3 (PARTIAL 2/5): stacked ask imbalance should be EXCLUDED by default
+    for m in range(2):
+        add_trade(3, m, 50102.0, 0.1, True)
+        add_trade(3, m, 50115.0, 2.0, False)
+        add_trade(3, m, 50112.0, 0.1, True)
+        add_trade(3, m, 50125.0, 2.0, False)
+        add_trade(3, m, 50122.0, 0.1, True)
+        add_trade(3, m, 50135.0, 2.0, False)
+
+    mins = build_base_minute_buckets(trades, base_tick_usd=5.0)
+    # Viewport bars_limit=1 only shows Bar 3, yet session zone from Bar 0 must persist!
+    vis_bars, zones = rollup_footprint_session(
+        mins, timeframe="5m", tick_width_usd=10.0, bars_limit=1,
+        imbalance_ratio=3.0, min_imb_btc=1.5, stack_min_levels=3,
+        exclude_partial_stacks=True, now_ms=base_ms + 25 * 60_000,
+    )
+    assert len(vis_bars) == 1
+    assert len(zones) == 1
+    z = zones[0]
+    assert z.side == "ask_dominant"
+    assert z.lo_usd == 50010.0 and z.hi_usd == 50040.0
+    assert z.state == "MITIGATED"
+    assert z.mitigated_at_ms == base_ms + 10 * 60_000
+    assert z.from_partial is False
+
+    # Before Bar 2 (now_ms after Bar 1 closes), zone must be ACTIVE
+    _, zones_active = rollup_footprint_session(
+        [m for m in mins if m.open_ms < base_ms + 10 * 60_000],
+        timeframe="5m", tick_width_usd=10.0, bars_limit=1,
+        imbalance_ratio=3.0, min_imb_btc=1.5, stack_min_levels=3,
+        exclude_partial_stacks=True, now_ms=base_ms + 10 * 60_000,
+    )
+    assert len(zones_active) == 1
+    assert zones_active[0].state == "ACTIVE"
+    assert zones_active[0].mitigated_at_ms is None

@@ -1,7 +1,7 @@
-# M2 — BTC Footprint Hub Configuration V1.1 (1m $5-Bucket Rollup Engine)
+# M2 — BTC Footprint Hub Configuration V1.2 (1m $5-Bucket Rollup Engine)
 service:
   name: "M2 BTC Footprint Hub"
-  version: "1.1.0"
+  version: "1.2.0"
   symbol: "BTCUSDT"
   vendor: "BINANCE_VISION_SPOT"
   timezone_internal: "UTC"
@@ -19,6 +19,7 @@ feeds:
   max_rest_pages: 25
   rest_poll_seconds: 5.0
   buffer_retention_minutes: 90
+  staleness_threshold_seconds: 120
 
 footprint:
   base_tick_usd: 5.0
@@ -30,6 +31,12 @@ footprint:
     "1h": 50.0
   imbalance_ratio: 3.0
   min_level_btc: 0.25
+  min_imb_btc_by_tf:
+    "1m": 0.5
+    "5m": 1.5
+    "15m": 2.5
+    "30m": 3.0
+    "1h": 5.0
   stack_min_levels: 3
   thin_bin_max_btc: 0.05
 

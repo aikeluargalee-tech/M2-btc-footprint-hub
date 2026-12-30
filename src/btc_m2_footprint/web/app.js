@@ -1,6 +1,12 @@
 const IS_STATIC = Boolean(window.M2_STATIC_MODE);
 const DEFAULT_TICK = { "1m": "5", "5m": "10", "15m": "25", "30m": "25", "1h": "50" };
-const STATIC_TIP = "Static 30m GitHub Pages snapshot; run python run.py locally on 127.0.0.1:8028 for live WebSocket, custom ticks & date replay";
+const STATIC_TIP = "Static 30m GitHub Pages snapshot; run python run.py on 127.0.0.1:8028 for live WebSocket, custom ticks & UTC date replay";
+const MAX_STRIP_ROWS = 160;
+
+let lastHealth = null;
+let lastEnv = null;
+let lastDataEpochMs = null;
+let stalenessThresholdSec = 120;
 
 const fmtUtc = (d) =>
   new Intl.DateTimeFormat("en-GB", {
@@ -14,31 +20,102 @@ const fmtSgt = (d) =>
     hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   }).format(d) + " SGT";
 
+function fmtAge(sec) {
+  if (sec == null || !Number.isFinite(sec)) return "—";
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${h}h ${String(m).padStart(2, "0")}m`;
+}
+
+function fmtUnf(v) {
+  if (v === true) return "Y";
+  if (v === false) return "N";
+  return "N/A";
+}
+
+function pillClass(s) {
+  if (["LIVE_WS", "OK", "COMPLETE"].includes(s)) return "badge badge-ok";
+  if (s === "STATIC_SNAPSHOT") return "badge badge-warn";
+  if (["REST_POLL", "PARTIAL_CAPPED", "RECONNECTING", "DEGRADED", "PARTIAL"].includes(s)) return "badge badge-warn";
+  return "badge badge-err";
+}
+
+function updateFreshnessUi() {
+  const pillAge = document.getElementById("pill-age");
+  const pillFresh = document.getElementById("pill-freshness");
+  const staleBanner = document.getElementById("stale-banner");
+  const dateVal = document.getElementById("sel-date").value;
+
+  if (dateVal !== "LIVE" && dateVal !== "STATIC" && !IS_STATIC) {
+    pillAge.textContent = "Age: ARCHIVE";
+    pillAge.className = "badge badge-neutral";
+    pillFresh.textContent = `ARCHIVE (${dateVal} UTC)`;
+    pillFresh.className = "badge badge-neutral";
+    staleBanner.classList.add("hidden");
+    return;
+  }
+
+  const ageSec = lastDataEpochMs != null ? Math.max(0, (Date.now() - lastDataEpochMs) / 1000) : null;
+  const ageTxt = fmtAge(ageSec);
+  pillAge.textContent = `Data Age: ${ageTxt}`;
+
+  const isStale = ageSec == null || ageSec > stalenessThresholdSec || IS_STATIC;
+  const isCritical = ageSec != null && ageSec > (IS_STATIC ? 2700 : stalenessThresholdSec * 2);
+
+  if (IS_STATIC) {
+    const cls = isCritical ? "badge badge-err" : "badge badge-warn";
+    pillAge.className = cls;
+    pillFresh.textContent = `STALE · STATIC (${ageTxt} ago)`;
+    pillFresh.className = cls;
+    const pktUtc = lastEnv?.generated_at?.utc || "N/A";
+    const pktSgt = lastEnv?.generated_at?.sgt || "N/A";
+    staleBanner.innerHTML = `<strong>STATIC_SNAPSHOT (not an active feed)</strong> — Data timestamp: <code>${pktUtc}</code> | <code>${pktSgt}</code> (${ageTxt} old). Run <code>python run.py</code> on <code>127.0.0.1:8028</code> for live WebSocket telemetry.`;
+    staleBanner.classList.remove("hidden");
+    staleBanner.classList.toggle("is-err", isCritical);
+  } else if (isStale) {
+    const cls = isCritical ? "badge badge-err" : "badge badge-warn";
+    pillAge.className = cls;
+    pillFresh.textContent = `STALE (${ageTxt} ago)`;
+    pillFresh.className = cls;
+    staleBanner.innerHTML = `<strong>STALE DATA WARNING</strong> — Last executed trade / packet is <strong>${ageTxt}</strong> old (threshold: ${stalenessThresholdSec}s). Verify Binance Vision connectivity.`;
+    staleBanner.classList.remove("hidden");
+    staleBanner.classList.toggle("is-err", isCritical);
+  } else {
+    pillAge.className = "badge badge-ok";
+    pillFresh.textContent = `FRESH (${ageTxt})`;
+    pillFresh.className = "badge badge-ok";
+    staleBanner.classList.add("hidden");
+  }
+}
+
 function startClocks() {
   const tick = () => {
     const now = new Date();
     document.getElementById("clock-utc").textContent = fmtUtc(now);
     document.getElementById("clock-sgt").textContent = fmtSgt(now);
+    updateFreshnessUi();
   };
   tick();
   setInterval(tick, 1000);
 }
 
-function pillClass(s) {
-  if (["LIVE_WS", "OK", "COMPLETE"].includes(s)) return "badge badge-ok";
-  if (s === "STATIC_SNAPSHOT") return "badge badge-accent";
-  if (["REST_POLL", "PARTIAL_CAPPED", "RECONNECTING", "DEGRADED", "PARTIAL"].includes(s)) return "badge badge-warn";
-  return "badge badge-err";
-}
-
 function renderHealth(h) {
+  lastHealth = h;
+  if (typeof h.staleness_threshold_seconds === "number" && h.staleness_threshold_seconds > 0) {
+    stalenessThresholdSec = h.staleness_threshold_seconds;
+  }
   const tp = document.getElementById("pill-transport");
-  tp.textContent = h.transport_state;
-  tp.className = pillClass(h.transport_state);
+  tp.textContent = IS_STATIC ? "STATIC_SNAPSHOT" : h.transport_state;
+  tp.className = pillClass(IS_STATIC ? "STATIC_SNAPSHOT" : h.transport_state);
   document.getElementById("pill-coverage").textContent = `backfill: ${h.backfill_status} (${h.backfill_pages_used}p)`;
   document.getElementById("pill-mins").textContent = `RAM: ${h.minutes_in_memory ?? 0}m`;
   document.getElementById("pill-archive").textContent = `Archived 1m (UTC): ${h.archived_1m_bars_today ?? 0}`;
-  document.getElementById("pill-age").textContent = `Age: ${h.last_trade_age_seconds ?? "—"}s`;
 
   if (!IS_STATIC && Array.isArray(h.archive_dates_available)) {
     const sel = document.getElementById("sel-date");
@@ -53,73 +130,205 @@ function renderHealth(h) {
       if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
     }
   }
+
+  // Derive data age strictly from data timestamp (NOT fetch time)
+  if (!IS_STATIC && h.last_trade_utc) {
+    const parsed = Date.parse(h.last_trade_utc);
+    if (Number.isFinite(parsed)) lastDataEpochMs = parsed;
+  }
+  updateFreshnessUi();
+}
+
+function renderSessionZones(zones) {
+  const showMit = document.getElementById("chk-show-mitigated").checked;
+  const list = (zones || []).filter((z) => showMit || z.state === "ACTIVE");
+  const el = document.getElementById("stack-list");
+  if (!list.length) {
+    el.innerHTML = `<li class="muted">No ${showMit ? "" : "ACTIVE "}session stacked zones recorded (PARTIAL/FORMING bars excluded).</li>`;
+    return;
+  }
+  el.innerHTML = list.map((z) => {
+    const stCls = z.state === "ACTIVE" ? "badge-ok" : "badge-neutral";
+    const sideCls = z.side === "ask_dominant" ? "pos" : "neg";
+    const mitTxt = z.state === "MITIGATED" && z.mitigated_at_utc
+      ? ` · mitigated ${z.mitigated_at_utc.slice(11, 16)}Z / ${z.mitigated_at_sgt.slice(11, 16)} SGT`
+      : ` · unmitigated`;
+    return `<li class="${z.state === "MITIGATED" ? "zone-mitigated" : ""}">
+      <span class="badge ${stCls}">${z.state}</span>
+      <strong class="${sideCls}">${z.side}</strong>
+      $${z.lo_usd.toFixed(0)}–$${z.hi_usd.toFixed(0)}
+      (len=${z.stack_len}, vol=${z.total_btc.toFixed(3)} BTC)
+      · origin ${z.origin_open_utc.slice(11, 16)}Z / ${z.origin_open_sgt.slice(11, 16)} SGT${mitTxt}
+    </li>`;
+  }).join("");
 }
 
 function renderFootprint(env) {
+  lastEnv = env;
+  if (typeof env.staleness_threshold_seconds === "number" && env.staleness_threshold_seconds > 0) {
+    stalenessThresholdSec = env.staleness_threshold_seconds;
+  }
+  if (IS_STATIC && env.generated_at && Number.isFinite(env.generated_at.epoch_ms)) {
+    lastDataEpochMs = env.generated_at.epoch_ms;
+  } else if (!IS_STATIC && lastDataEpochMs == null && env.generated_at && Number.isFinite(env.generated_at.epoch_ms)) {
+    lastDataEpochMs = env.generated_at.epoch_ms;
+  }
+
   document.getElementById("pill-pack").textContent = `Pack #${env.pack_no}`;
   const sp = document.getElementById("pill-scope");
   sp.textContent = `scope: ${env.diagonal_imbalance_scope || "primary"}`;
   sp.className = env.diagonal_imbalance_scope === "attenuated_two_way" ? "badge badge-warn" : "badge badge-neutral";
+  document.getElementById("pill-floor").textContent = `floor: ${Number(env.min_imb_btc ?? 0).toFixed(2)} BTC`;
   document.getElementById("scope-banner").classList.toggle("hidden", env.diagonal_imbalance_scope !== "attenuated_two_way");
 
   const viewMode = document.getElementById("sel-view").value;
-  const grid = document.getElementById("ladder-grid");
-  const stacks = [];
-  const colHeader = viewMode === "delta_vol"
-    ? `<span>Bin</span><span class="c1">Net Δ</span><span class="c2">Total</span>`
-    : `<span>Bin</span><span class="c1">BidEx</span><span class="c2">AskEx</span>`;
+  const wrap = document.getElementById("fp-strip-container");
+  const noteEl = document.getElementById("strip-note");
+  const bars = env.bars || [];
+  const sessionZones = env.session_stacked_zones || [];
+  renderSessionZones(sessionZones);
+  updateFreshnessUi();
 
-  grid.innerHTML = (env.bars || []).map((b) => {
-    for (const st of (b.stacked_imbalances || [])) {
-      stacks.push(`<li>${b.open_utc} | ${b.open_sgt} — <strong>${st.side}</strong> $${st.lo_usd.toFixed(0)}–$${st.hi_usd.toFixed(0)} (len=${st.stack_len}, vol=${st.total_btc.toFixed(3)} BTC)</li>`);
+  if (!bars.length) {
+    wrap.innerHTML = `<div class="muted" style="padding:12px">Awaiting executed aggTrades…</div>`;
+    noteEl.classList.add("hidden");
+    return;
+  }
+
+  const tickW = Number(env.tick_width_usd || 10);
+  const toIdx = (px) => Math.floor((px + 1e-6) / tickW);
+  const barMaps = bars.map((b) => {
+    const m = new Map();
+    let maxV = 0.0001;
+    for (const r of (b.levels || [])) {
+      const idx = toIdx(r.bin_lo);
+      m.set(idx, r);
+      if (r.total_btc > maxV) maxV = r.total_btc;
     }
-    const maxVol = Math.max(0.0001, ...(b.levels || []).map((r) => r.total_btc));
-    const rowsHtml = (b.levels || []).slice(0, 32).map((r) => {
-      const pct = Math.min(100, (r.total_btc / maxVol) * 100);
-      const heatBg = r.delta_btc >= 0 ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.16)";
-      const showImb = b.diagonal_imbalance_scope === "primary";
-      const cls = [
-        "lvl", "mono",
+    return { map: m, maxVol: maxV };
+  });
+
+  let minIdx = Infinity;
+  let maxIdx = -Infinity;
+  for (const bm of barMaps) {
+    for (const idx of bm.map.keys()) {
+      if (idx < minIdx) minIdx = idx;
+      if (idx > maxIdx) maxIdx = idx;
+    }
+  }
+  if (!Number.isFinite(minIdx) || !Number.isFinite(maxIdx)) {
+    wrap.innerHTML = `<div class="muted" style="padding:12px">No price bins in current window.</div>`;
+    return;
+  }
+
+  const fullSpan = maxIdx - minIdx + 1;
+  if (fullSpan > MAX_STRIP_ROWS) {
+    const latest = bars[bars.length - 1];
+    const center = toIdx(latest.bpoc_usd || latest.close_usd);
+    const half = Math.floor(MAX_STRIP_ROWS / 2);
+    maxIdx = Math.min(maxIdx, center + half);
+    minIdx = Math.max(minIdx, maxIdx - MAX_STRIP_ROWS + 1);
+    noteEl.textContent = `Showing ${MAX_STRIP_ROWS} of ${fullSpan} price levels centered near latest bPOC ($${(latest.bpoc_usd || latest.close_usd).toFixed(0)}). Increase Tick ($) to view the full span.`;
+    noteEl.classList.remove("hidden");
+  } else {
+    noteEl.classList.add("hidden");
+  }
+
+  const activeZones = sessionZones.filter((z) => z.state === "ACTIVE");
+  const showImb = env.diagonal_imbalance_scope === "primary";
+  const subLabels = viewMode === "delta_vol"
+    ? `<div class="sub-hdr"><span>Δ</span><span>Vol</span></div>`
+    : `<div class="sub-hdr"><span>Bid</span><span>Ask</span></div>`;
+
+  const theadCols = bars.map((b) => {
+    const covCls = b.bar_coverage_state === "COMPLETE" ? "badge-ok" : "badge-warn";
+    const covTxt = b.coverage_label || `${b.minutes_covered}/${b.expected_minutes}m`;
+    return `<th class="bar-th mono">
+      <div class="bh-time">${b.open_utc.slice(11, 16)}Z <span class="muted">/ ${b.open_sgt.slice(11, 16)}</span></div>
+      <div class="bh-badges">
+        <span class="badge ${covCls}">${covTxt}</span>
+        <span class="badge ${b.bar_state === "CLOSED" ? "badge-neutral" : "badge-accent"}">${b.bar_state}</span>
+      </div>
+      ${subLabels}
+    </th>`;
+  }).join("");
+
+  const rowsHtml = [];
+  for (let idx = maxIdx; idx >= minIdx; idx--) {
+    const binLo = idx * tickW;
+    const binHi = (idx + 1) * tickW;
+
+    // Determine if any active zone spans this price bin on the price rail
+    const railAsk = activeZones.some((z) => z.side === "ask_dominant" && binLo >= z.lo_usd - 1e-6 && binHi <= z.hi_usd + 1e-6);
+    const railBid = activeZones.some((z) => z.side === "bid_dominant" && binLo >= z.lo_usd - 1e-6 && binHi <= z.hi_usd + 1e-6);
+
+    const cells = bars.map((b, bi) => {
+      const r = barMaps[bi].map.get(idx);
+      const zoneAsk = activeZones.some(
+        (z) => z.side === "ask_dominant" && b.open_ms >= z.origin_open_ms && binLo >= z.lo_usd - 1e-6 && binHi <= z.hi_usd + 1e-6
+      );
+      const zoneBid = activeZones.some(
+        (z) => z.side === "bid_dominant" && b.open_ms >= z.origin_open_ms && binLo >= z.lo_usd - 1e-6 && binHi <= z.hi_usd + 1e-6
+      );
+      const zoneCls = [
+        zoneAsk ? "zone-ask-active" : "",
+        zoneBid ? "zone-bid-active" : "",
+      ].filter(Boolean).join(" ");
+
+      if (!r) {
+        return `<td class="fp-cell empty-cell ${zoneCls}"></td>`;
+      }
+      const pct = Math.min(100, (r.total_btc / barMaps[bi].maxVol) * 100);
+      const heatBg = r.delta_btc >= 0 ? "rgba(34,197,94,0.14)" : "rgba(239,68,68,0.14)";
+      const hasBidImb = showImb && Boolean(r.bid_imb);
+      const hasAskImb = showImb && Boolean(r.ask_imb);
+      const cellCls = [
+        "fp-cell", "mono",
         r.is_bpoc ? "is-bpoc" : "",
-        (showImb && r.imbalance_flag === "ask_dominant") ? "ask-dom" : "",
-        (showImb && r.imbalance_flag === "bid_dominant") ? "bid-dom" : "",
-      ].join(" ");
-      const c1 = viewMode === "delta_vol"
+        zoneCls,
+      ].filter(Boolean).join(" ");
+
+      const leftHtml = viewMode === "delta_vol"
         ? `<span class="c1 ${r.delta_btc >= 0 ? "pos" : "neg"}">${r.delta_btc >= 0 ? "+" : ""}${r.delta_btc.toFixed(2)}</span>`
-        : `<span class="c1">${r.bid_exec_btc.toFixed(2)}</span>`;
-      const c2 = viewMode === "delta_vol"
+        : `<span class="c1 ${hasBidImb ? "bid-imb" : ""}">${r.bid_exec_btc.toFixed(2)}</span>`;
+      const rightHtml = viewMode === "delta_vol"
         ? `<span class="c2">${r.total_btc.toFixed(2)}</span>`
-        : `<span class="c2">${r.ask_exec_btc.toFixed(2)}</span>`;
-      return `<div class="${cls}"><span class="heat" style="width:${pct.toFixed(1)}%;background:${heatBg}"></span><span class="px">${r.bin_lo.toFixed(0)}</span>${c1}${c2}</div>`;
+        : `<span class="c2 ${hasAskImb ? "ask-imb" : ""}">${r.ask_exec_btc.toFixed(2)}</span>`;
+
+      return `<td class="${cellCls}"><div class="cell-inner"><span class="heat" style="width:${pct.toFixed(1)}%;background:${heatBg}"></span>${leftHtml}${rightHtml}</div></td>`;
     }).join("");
 
-    const shiftTxt = b.bpoc_shift_usd != null ? `${b.bpoc_shift_usd >= 0 ? "+" : ""}$${b.bpoc_shift_usd.toFixed(0)}` : "—";
-    const covCls = b.bar_coverage_state === "COMPLETE" ? "badge-ok" : "badge-warn";
-    return `
-      <div class="bar-card">
-        <div class="bar-head mono">
-          <span>${b.open_utc.slice(11, 16)}Z / ${b.open_sgt.slice(11, 16)} SGT</span>
-          <span>
-            <span class="badge ${covCls}">${b.minutes_covered}/${b.expected_minutes}m</span>
-            <span class="badge ${b.bar_state === "CLOSED" ? "badge-neutral" : "badge-accent"}">${b.bar_state}</span>
-          </span>
-        </div>
-        <div class="lvl mono muted" style="background:transparent">${colHeader}</div>
-        <div class="ladder-rows">${rowsHtml}</div>
-        <div class="bar-footer mono">
-          <span>Vol: <strong>${b.total_btc.toFixed(2)}</strong></span>
-          <span>Δ: <strong class="${b.delta_btc >= 0 ? "pos" : "neg"}">${b.delta_btc >= 0 ? "+" : ""}${b.delta_btc.toFixed(2)} (${b.delta_pct.toFixed(1)}%)</strong></span>
-          <span>Δ Min/Max: <strong>${b.delta_min_btc.toFixed(1)}/${b.delta_max_btc.toFixed(1)}</strong></span>
-          <span>Δ Fin: <strong>${b.delta_finish_ratio.toFixed(2)}</strong></span>
-          <span>bPOC: <strong>$${b.bpoc_usd.toFixed(0)} (${shiftTxt})</strong></span>
-          <span>Conc/Rel: <strong>${b.bpoc_concentration_pct.toFixed(0)}% / ${b.bpoc_rel_pos.toFixed(2)}</strong></span>
-          <span>CVD: <strong>${b.cumulative_delta_btc >= 0 ? "+" : ""}${b.cumulative_delta_btc.toFixed(1)}</strong></span>
-          <span>Thin/Unf: <strong>${b.thin_bins_count} | ${b.unfinished_high ? "H" : "-"}${b.unfinished_low ? "L" : "-"}</strong></span>
-        </div>
-      </div>`;
-  }).join("") || `<div class="muted">Awaiting executed aggTrades…</div>`;
+    const railCls = [
+      "price-rail", "mono",
+      railAsk ? "zone-ask-active" : "",
+      railBid ? "zone-bid-active" : "",
+    ].filter(Boolean).join(" ");
+    rowsHtml.push(`<tr>${cells}<td class="${railCls}">$${binLo.toFixed(0)}</td></tr>`);
+  }
 
-  document.getElementById("stack-list").innerHTML = stacks.length ? stacks.join("") : `<li class="muted">No stacked imbalances in current window.</li>`;
+  const footerRow = (label, fn) =>
+    `<tr>${bars.map((b) => `<td class="tf-cell mono">${fn(b)}</td>`).join("")}<th class="price-rail tf-label mono">${label}</th></tr>`;
+
+  const tfootHtml = [
+    footerRow("Vol", (b) => `<strong>${b.total_btc.toFixed(2)}</strong>`),
+    footerRow("Δ / Δ%", (b) => `<span class="${b.delta_btc >= 0 ? "pos" : "neg"}">${b.delta_btc >= 0 ? "+" : ""}${b.delta_btc.toFixed(2)} (${b.delta_pct.toFixed(1)}%)</span>`),
+    footerRow("Δ Min/Max", (b) => `${b.delta_min_btc.toFixed(1)} / ${b.delta_max_btc.toFixed(1)}`),
+    footerRow("Δ Fin", (b) => `${b.delta_finish_ratio.toFixed(2)}`),
+    footerRow("bPOC", (b) => {
+      const sh = b.bpoc_shift_usd != null ? ` (${b.bpoc_shift_usd >= 0 ? "+" : ""}${b.bpoc_shift_usd.toFixed(0)})` : "";
+      return `<strong>$${b.bpoc_usd.toFixed(0)}</strong>${sh}`;
+    }),
+    footerRow("Conc/Rel", (b) => `${b.bpoc_concentration_pct.toFixed(0)}% / ${b.bpoc_rel_pos.toFixed(2)}`),
+    footerRow("CVD", (b) => `${b.cumulative_delta_btc >= 0 ? "+" : ""}${b.cumulative_delta_btc.toFixed(1)}`),
+    footerRow("Thin/Unf", (b) => `${b.thin_bins_count} | ${fmtUnf(b.unfinished_high)}/${fmtUnf(b.unfinished_low)}`),
+    footerRow("Imb A/B", (b) => `${b.ask_imbalance_count} / ${b.bid_imbalance_count}`),
+  ].join("");
+
+  wrap.innerHTML = `<table class="fp-table">
+    <thead><tr>${theadCols}<th class="price-rail rail-head mono">Price ($)</th></tr></thead>
+    <tbody>${rowsHtml.join("")}</tbody>
+    <tfoot>${tfootHtml}</tfoot>
+  </table>`;
 }
 
 async function fetchAll() {
@@ -135,7 +344,7 @@ async function fetchAll() {
   let rf;
   if (IS_STATIC) {
     rf = await fetch(`./data/footprint_${encodeURIComponent(tf)}.json`, { cache: "no-store" });
-  } else if (dateVal !== "LIVE") {
+  } else if (dateVal !== "LIVE" && dateVal !== "STATIC") {
     rf = await fetch(`/api/archive?date=${encodeURIComponent(dateVal)}&tf=${encodeURIComponent(tf)}&bars=${encodeURIComponent(bars)}&tick=${encodeURIComponent(tick)}`);
   } else {
     rf = await fetch(`/api/footprint?tf=${encodeURIComponent(tf)}&bars=${encodeURIComponent(bars)}&tick=${encodeURIComponent(tick)}`);
@@ -153,6 +362,8 @@ async function fetchAll() {
 document.addEventListener("DOMContentLoaded", async () => {
   startClocks();
   if (IS_STATIC) {
+    const selDate = document.getElementById("sel-date");
+    selDate.innerHTML = `<option value="STATIC" selected>STATIC SNAPSHOT</option>`;
     ["sel-tick", "sel-date"].forEach((id) => {
       const el = document.getElementById(id);
       el.disabled = true;
@@ -163,9 +374,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("sel-tf").addEventListener("change", () => {
     const tf = document.getElementById("sel-tf").value;
     if (DEFAULT_TICK[tf]) document.getElementById("sel-tick").value = DEFAULT_TICK[tf];
-    // Auto-switch to Net Delta | Vol for 1h (and back to Bid × Ask for 1m/5m/15m)
     document.getElementById("sel-view").value = tf === "1h" ? "delta_vol" : "bid_ask";
     fetchAll();
+  });
+
+  document.getElementById("chk-show-mitigated").addEventListener("change", () => {
+    if (lastEnv) renderSessionZones(lastEnv.session_stacked_zones || []);
   });
 
   ["sel-date", "sel-tick", "sel-view", "sel-bars"].forEach((id) =>

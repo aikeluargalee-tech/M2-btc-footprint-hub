@@ -1,4 +1,4 @@
-"""Pure deterministic 1m $5-bucket Footprint rollup engine (V1.1).
+"""Pure deterministic 1m $5-bucket Footprint rollup engine (V1.2).
 
 Record once at 1m ($5 base buckets), then roll up additively in milliseconds
 into 1m / 5m / 15m / 30m / 1h at any exact multiple of base_tick_usd.
@@ -17,6 +17,7 @@ from btc_m2_footprint.models import (
     FootprintBar,
     ImbalanceScope,
     PriceLevelRow,
+    SessionStackedZone,
     StackedImbalance,
     TimeframeType,
 )
@@ -62,8 +63,9 @@ def _find_stacks(
     max_len = 0
     run: list[PriceLevelRow] = []
     for row in levels_asc:
+        has_side = row.ask_imb if side == "ask_dominant" else row.bid_imb
         contiguous = bool(run) and abs(row.bin_lo - run[-1].bin_hi) < 1e-6
-        if row.imbalance_flag == side and (not run or contiguous):
+        if has_side and (not run or contiguous):
             run.append(row)
         else:
             if len(run) >= min_levels:
@@ -77,7 +79,7 @@ def _find_stacks(
                     )
                 )
             max_len = max(max_len, len(run))
-            run = [row] if row.imbalance_flag == side else []
+            run = [row] if has_side else []
     if len(run) >= min_levels:
         stacks.append(
             StackedImbalance(
@@ -93,7 +95,7 @@ def _find_stacks(
 
 
 def build_base_minute_buckets(trades: list[AggTrade], base_tick_usd: float = 5.0) -> list[BaseMinuteBucket]:
-    """Aggregate raw AggTrades into exact 1m base buckets at $5 resolution."""
+    """Aggregate raw AggTrades into exact 1m base buckets at $5 resolution (plus native extreme volumes)."""
     if not trades or base_tick_usd <= 0:
         return []
     dedup: dict[int, AggTrade] = {t.agg_id: t for t in trades}
@@ -113,6 +115,12 @@ def build_base_minute_buckets(trades: list[AggTrade], base_tick_usd: float = 5.0
         run_delta = 0.0
         d_min = 0.0
         d_max = 0.0
+        high_px = max(t.price for t in m_trades)
+        low_px = min(t.price for t in m_trades)
+        hi_bid = 0.0
+        hi_ask = 0.0
+        lo_bid = 0.0
+        lo_ask = 0.0
         for idx_i, tr in enumerate(m_trades):
             b_idx = str(int(math.floor(tr.price / base_tick_usd)))
             cell = bins.setdefault(b_idx, [0.0, 0.0])
@@ -120,10 +128,18 @@ def build_base_minute_buckets(trades: list[AggTrade], base_tick_usd: float = 5.0
                 cell[0] += tr.qty_btc
                 bid_sum += tr.qty_btc
                 run_delta -= tr.qty_btc
+                if abs(tr.price - high_px) < 1e-9:
+                    hi_bid += tr.qty_btc
+                if abs(tr.price - low_px) < 1e-9:
+                    lo_bid += tr.qty_btc
             else:
                 cell[1] += tr.qty_btc
                 ask_sum += tr.qty_btc
                 run_delta += tr.qty_btc
+                if abs(tr.price - high_px) < 1e-9:
+                    hi_ask += tr.qty_btc
+                if abs(tr.price - low_px) < 1e-9:
+                    lo_ask += tr.qty_btc
             if idx_i == 0:
                 d_min = d_max = run_delta
             else:
@@ -139,8 +155,8 @@ def build_base_minute_buckets(trades: list[AggTrade], base_tick_usd: float = 5.0
                 open_sgt=to_iso_sgt(m_open) or "",
                 base_tick_usd=base_tick_usd,
                 open_usd=round(m_trades[0].price, 2),
-                high_usd=round(max(t.price for t in m_trades), 2),
-                low_usd=round(min(t.price for t in m_trades), 2),
+                high_usd=round(high_px, 2),
+                low_usd=round(low_px, 2),
                 close_usd=round(m_trades[-1].price, 2),
                 trade_count=len(m_trades),
                 bid_exec_btc=round(bid_sum, 6),
@@ -148,6 +164,10 @@ def build_base_minute_buckets(trades: list[AggTrade], base_tick_usd: float = 5.0
                 delta_btc=round(ask_sum - bid_sum, 6),
                 delta_min_btc=round(d_min, 6),
                 delta_max_btc=round(d_max, 6),
+                high_bid_btc=round(hi_bid, 6),
+                high_ask_btc=round(hi_ask, 6),
+                low_bid_btc=round(lo_bid, 6),
+                low_ask_btc=round(lo_ask, 6),
                 bins=rounded_bins,
             )
         )
@@ -162,21 +182,41 @@ def validate_tick_multiple(tick_width_usd: float, base_tick_usd: float = 5.0) ->
         raise ValueError(f"tick_width_usd ({tick_width_usd}) must be an exact multiple of base_tick_usd ({base_tick_usd})")
 
 
-def rollup_footprint_bars(
+def _native_extreme_unfinished(mins: list[BaseMinuteBucket], target_px: float, is_high: bool) -> bool | None:
+    """Evaluate unfinished high/low at native exchange tick; return None if any touching minute lacks native fields."""
+    touching = [m for m in mins if abs((m.high_usd if is_high else m.low_usd) - target_px) < 1e-6]
+    if not touching:
+        return None
+    bid_sum = 0.0
+    ask_sum = 0.0
+    for m in touching:
+        b_v = m.high_bid_btc if is_high else m.low_bid_btc
+        a_v = m.high_ask_btc if is_high else m.low_ask_btc
+        if b_v is None or a_v is None:
+            return None
+        bid_sum += b_v
+        ask_sum += a_v
+    return bid_sum > 0.0 and ask_sum > 0.0
+
+
+def rollup_footprint_session(
     minute_buckets: list[BaseMinuteBucket],
     timeframe: TimeframeType = "5m",
     tick_width_usd: float = 10.0,
     bars_limit: int = 12,
     imbalance_ratio: float = 3.0,
     min_level_btc: float = 0.25,
+    min_imb_btc: float | None = None,
     stack_min_levels: int = 3,
     thin_bin_max_btc: float = 0.05,
     base_tick_usd: float = 5.0,
+    exclude_partial_stacks: bool = True,
+    max_session_zones: int = 50,
     now_ms: int | None = None,
-) -> list[FootprintBar]:
-    """Roll up 1m $5 BaseMinuteBuckets into any higher TF (1m/5m/15m/30m/1h) & multiple tick width."""
+) -> tuple[list[FootprintBar], list[SessionStackedZone]]:
+    """Roll up 1m $5 BaseMinuteBuckets across full session, track ACTIVE/MITIGATED stacked zones, and return viewport slice."""
     if not minute_buckets:
-        return []
+        return [], []
     validate_tick_multiple(tick_width_usd, base_tick_usd)
 
     tf_sec = TF_SECONDS[timeframe]
@@ -184,6 +224,7 @@ def rollup_footprint_bars(
     step_ms = tf_sec * 1000
     ref_ms = utc_now_ms() if now_ms is None else int(now_ms)
     scope = imbalance_scope_for_tf(timeframe)
+    imb_floor = float(min_level_btc if min_imb_btc is None else min_imb_btc)
 
     # Deduplicate by minute open_ms & group into target TF
     by_min: dict[int, BaseMinuteBucket] = {m.open_ms: m for m in minute_buckets}
@@ -193,17 +234,24 @@ def rollup_footprint_bars(
         target_open = bar_open_ms(mb.open_ms, tf_sec)
         grouped.setdefault(target_open, []).append(mb)
 
-    open_keys = sorted(grouped.keys())[-max(1, bars_limit):]
-    out_bars: list[FootprintBar] = []
-    running_cvd = 0.0
+    all_open_keys = sorted(grouped.keys())
+    all_bars: list[FootprintBar] = []
     prev_bpoc_usd: float | None = None
 
-    for b_open in open_keys:
+    for b_open in all_open_keys:
         mins = sorted(grouped[b_open], key=lambda m: m.open_ms)
         b_close = b_open + step_ms - 1
         bar_state: BarState = "CLOSED" if b_close <= ref_ms else "FORMING"
         mins_covered = len(mins)
-        cov_state: CoverageState = "COMPLETE" if mins_covered >= expected_min else "PARTIAL"
+        closed_mins = sum(1 for m in mins if m.close_ms <= ref_ms)
+        live_mins = mins_covered - closed_mins
+        cov_state: CoverageState = "COMPLETE" if (bar_state == "CLOSED" and closed_mins >= expected_min) else "PARTIAL"
+        if cov_state == "COMPLETE":
+            cov_label = f"{closed_mins}/{expected_min} CLOSED"
+        elif live_mins > 0:
+            cov_label = f"{closed_mins}/{expected_min} CLOSED + {live_mins} LIVE"
+        else:
+            cov_label = f"{closed_mins}/{expected_min} CLOSED PARTIAL"
 
         open_px = mins[0].open_usd
         close_px = mins[-1].close_usd
@@ -238,7 +286,6 @@ def rollup_footprint_bars(
         delta_pct = (delta_btc / total_btc * 100.0) if total_btc > 0 else 0.0
         delta_span = d_max - d_min
         delta_finish_ratio = (delta_btc - d_min) / delta_span if delta_span > 1e-9 else 0.5
-        running_cvd += delta_btc
 
         poc_idx = max(bins.keys(), key=lambda i: bins[i][0] + bins[i][1])
         poc_btc = bins[poc_idx][0] + bins[poc_idx][1]
@@ -270,21 +317,28 @@ def rollup_footprint_bars(
             prev_bid = bins[idx - 1][0] if (idx - 1) in bins else 0.0
             next_ask = bins[idx + 1][1] if (idx + 1) in bins else 0.0
 
-            flag: DominanceFlag = "none"
-            is_ask_dom = idx > min_i and ask_v >= min_level_btc and (
-                (prev_bid == 0.0 and ask_v >= min_level_btc * 2.0 and ask_v > bid_v)
+            ask_imb = idx > min_i and ask_v >= imb_floor and (
+                (prev_bid == 0.0 and ask_v > bid_v)
                 or (prev_bid > 0.0 and ask_v >= prev_bid * imbalance_ratio)
             )
-            is_bid_dom = idx < max_i and bid_v >= min_level_btc and (
-                (next_ask == 0.0 and bid_v >= min_level_btc * 2.0 and bid_v > ask_v)
+            bid_imb = idx < max_i and bid_v >= imb_floor and (
+                (next_ask == 0.0 and bid_v > ask_v)
                 or (next_ask > 0.0 and bid_v >= next_ask * imbalance_ratio)
             )
-            if is_ask_dom and not is_bid_dom:
-                flag = "ask_dominant"
+            if ask_imb:
                 ask_imb_cnt += 1
-            elif is_bid_dom and not is_ask_dom:
-                flag = "bid_dominant"
+            if bid_imb:
                 bid_imb_cnt += 1
+
+            flag: DominanceFlag
+            if ask_imb and bid_imb:
+                flag = "dual_dominant"
+            elif ask_imb:
+                flag = "ask_dominant"
+            elif bid_imb:
+                flag = "bid_dominant"
+            else:
+                flag = "none"
 
             levels_asc.append(
                 PriceLevelRow(
@@ -294,6 +348,8 @@ def rollup_footprint_bars(
                     ask_exec_btc=round(ask_v, 6),
                     total_btc=round(tot_v, 6),
                     delta_btc=round(del_v, 6),
+                    bid_imb=bid_imb,
+                    ask_imb=ask_imb,
                     imbalance_flag=flag,
                     is_bpoc=(idx == poc_idx),
                 )
@@ -301,16 +357,19 @@ def rollup_footprint_bars(
 
         ask_stacks, max_ask_stack = _find_stacks(levels_asc, "ask_dominant", stack_min_levels)
         bid_stacks, max_bid_stack = _find_stacks(levels_asc, "bid_dominant", stack_min_levels)
-        hi_bin = bins[max_i]
-        lo_bin = bins[min_i]
+        unf_high = _native_extreme_unfinished(mins, high_px, is_high=True)
+        unf_low = _native_extreme_unfinished(mins, low_px, is_high=False)
 
-        out_bars.append(
+        all_bars.append(
             FootprintBar(
                 timeframe=timeframe,
                 bar_state=bar_state,
                 minutes_covered=mins_covered,
                 expected_minutes=expected_min,
+                closed_minutes=closed_mins,
+                live_minutes=live_mins,
                 bar_coverage_state=cov_state,
+                coverage_label=cov_label,
                 diagonal_imbalance_scope=scope,
                 open_ms=b_open,
                 close_ms=b_close,
@@ -331,7 +390,7 @@ def rollup_footprint_bars(
                 delta_min_btc=round(d_min, 6),
                 delta_max_btc=round(d_max, 6),
                 delta_finish_ratio=round(max(0.0, min(1.0, delta_finish_ratio)), 3),
-                cumulative_delta_btc=round(running_cvd, 6),
+                cumulative_delta_btc=0.0,
                 trade_count=trade_count,
                 bpoc_usd=poc_mid,
                 bpoc_btc=round(poc_btc, 6),
@@ -347,12 +406,88 @@ def rollup_footprint_bars(
                 max_bid_stack=max_bid_stack,
                 thin_bins_count=thin_bins_cnt,
                 stacked_imbalances=ask_stacks + bid_stacks,
-                unfinished_high=(hi_bin[0] > 0.0 and hi_bin[1] > 0.0),
-                unfinished_low=(lo_bin[0] > 0.0 and lo_bin[1] > 0.0),
+                unfinished_high=unf_high,
+                unfinished_low=unf_low,
                 levels=list(reversed(levels_asc)),
             )
         )
-    return out_bars
+
+    # Persistent mitigation-aware stacked zone scan across the full session
+    session_zones: list[SessionStackedZone] = []
+    if scope == "primary":
+        for bar in all_bars:
+            for z in session_zones:
+                if z.state != "ACTIVE" or bar.open_ms <= z.origin_open_ms:
+                    continue
+                if (z.side == "ask_dominant" and bar.low_usd <= z.lo_usd) or (
+                    z.side == "bid_dominant" and bar.high_usd >= z.hi_usd
+                ):
+                    z.state = "MITIGATED"
+                    z.mitigated_at_ms = bar.open_ms
+                    z.mitigated_at_utc = bar.open_utc
+                    z.mitigated_at_sgt = bar.open_sgt
+
+            from_partial = bar.bar_coverage_state == "PARTIAL" or bar.bar_state == "FORMING"
+            if exclude_partial_stacks and from_partial:
+                continue
+            for st in bar.stacked_imbalances:
+                session_zones.append(
+                    SessionStackedZone(
+                        side=st.side,
+                        lo_usd=st.lo_usd,
+                        hi_usd=st.hi_usd,
+                        stack_len=st.stack_len,
+                        total_btc=st.total_btc,
+                        state="ACTIVE",
+                        from_partial=from_partial,
+                        origin_open_ms=bar.open_ms,
+                        origin_open_utc=bar.open_utc,
+                        origin_open_sgt=bar.open_sgt,
+                    )
+                )
+
+    session_zones.sort(key=lambda z: (0 if z.state == "ACTIVE" else 1, -z.origin_open_ms, -z.hi_usd))
+    session_zones = session_zones[:max_session_zones]
+
+    visible_bars = all_bars[-max(1, bars_limit):]
+    running_cvd = 0.0
+    for vb in visible_bars:
+        running_cvd += vb.delta_btc
+        vb.cumulative_delta_btc = round(running_cvd, 6)
+
+    return visible_bars, session_zones
+
+
+def rollup_footprint_bars(
+    minute_buckets: list[BaseMinuteBucket],
+    timeframe: TimeframeType = "5m",
+    tick_width_usd: float = 10.0,
+    bars_limit: int = 12,
+    imbalance_ratio: float = 3.0,
+    min_level_btc: float = 0.25,
+    min_imb_btc: float | None = None,
+    stack_min_levels: int = 3,
+    thin_bin_max_btc: float = 0.05,
+    base_tick_usd: float = 5.0,
+    exclude_partial_stacks: bool = True,
+    now_ms: int | None = None,
+) -> list[FootprintBar]:
+    """Backward-compatible wrapper returning visible FootprintBars from rollup_footprint_session."""
+    visible_bars, _ = rollup_footprint_session(
+        minute_buckets,
+        timeframe=timeframe,
+        tick_width_usd=tick_width_usd,
+        bars_limit=bars_limit,
+        imbalance_ratio=imbalance_ratio,
+        min_level_btc=min_level_btc,
+        min_imb_btc=min_imb_btc,
+        stack_min_levels=stack_min_levels,
+        thin_bin_max_btc=thin_bin_max_btc,
+        base_tick_usd=base_tick_usd,
+        exclude_partial_stacks=exclude_partial_stacks,
+        now_ms=now_ms,
+    )
+    return visible_bars
 
 
 def aggregate_footprint_bars(
@@ -362,9 +497,11 @@ def aggregate_footprint_bars(
     bars_limit: int = 12,
     imbalance_ratio: float = 3.0,
     min_level_btc: float = 0.25,
+    min_imb_btc: float | None = None,
     stack_min_levels: int = 3,
     thin_bin_max_btc: float = 0.05,
     base_tick_usd: float = 5.0,
+    exclude_partial_stacks: bool = True,
     now_ms: int | None = None,
 ) -> list[FootprintBar]:
     """Backward-compatible wrapper: raw trades -> 1m $5 base buckets -> rolled-up Footprint bars."""
@@ -376,8 +513,10 @@ def aggregate_footprint_bars(
         bars_limit=bars_limit,
         imbalance_ratio=imbalance_ratio,
         min_level_btc=min_level_btc,
+        min_imb_btc=min_imb_btc,
         stack_min_levels=stack_min_levels,
         thin_bin_max_btc=thin_bin_max_btc,
         base_tick_usd=base_tick_usd,
+        exclude_partial_stacks=exclude_partial_stacks,
         now_ms=now_ms,
     )

@@ -1,4 +1,4 @@
-"""Live WebSocket + REST backfill Footprint collector using 1m $5 base-bucket rollup (V1.1)."""
+"""Live WebSocket + REST backfill Footprint collector using 1m $5 base-bucket rollup (V1.2)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from btc_m2_footprint.config_loader import M2Config, load_config
 from btc_m2_footprint.engine import (
     build_base_minute_buckets,
     imbalance_scope_for_tf,
-    rollup_footprint_bars,
+    rollup_footprint_session,
 )
 from btc_m2_footprint.models import (
     AggTrade,
@@ -294,13 +294,18 @@ class FootprintCollector:
     def transport_state(self, now_ms: int | None = None) -> TransportState:
         if self.offline:
             return "OFFLINE"
+        ref = utc_now_ms() if now_ms is None else now_ms
+        stale_ms = self.cfg.feeds.staleness_threshold_seconds * 1000
         if self._backfill_status == "partial_capped" and not self._ws_connected:
             return "PARTIAL_CAPPED"
         if self._ws_connected:
+            if self._last_trade_ms is not None and (ref - self._last_trade_ms) > stale_ms:
+                return "STALE"
             return "LIVE_WS"
-        ref = utc_now_ms() if now_ms is None else now_ms
         if self._last_trade_ms is not None and (ref - self._last_trade_ms) <= 15_000:
             return "REST_POLL"
+        if self._last_trade_ms is not None and (ref - self._last_trade_ms) > stale_ms:
+            return "STALE"
         if self._trades or self._minute_buckets:
             return "RECONNECTING"
         return "STALE"
@@ -318,17 +323,20 @@ class FootprintCollector:
             self._pack_counter += 1
         self._sync_minute_buckets_from_trades(ref)
         tick = float(tick_width_usd or self.cfg.footprint.default_ticks.get(timeframe, 10.0))
+        min_imb = self.cfg.footprint.min_imb_for_tf(timeframe)
         mins_list = list(self._minute_buckets.values())
-        bars = rollup_footprint_bars(
+        bars, session_zones = rollup_footprint_session(
             mins_list,
             timeframe=timeframe,
             tick_width_usd=tick,
             bars_limit=bars_limit,
             imbalance_ratio=self.cfg.footprint.imbalance_ratio,
             min_level_btc=self.cfg.footprint.min_level_btc,
+            min_imb_btc=min_imb,
             stack_min_levels=self.cfg.footprint.stack_min_levels,
             thin_bin_max_btc=self.cfg.footprint.thin_bin_max_btc,
             base_tick_usd=self.cfg.footprint.base_tick_usd,
+            exclude_partial_stacks=True,
             now_ms=ref,
         )
         cov = self._backfill_status if bars else "empty"
@@ -343,13 +351,16 @@ class FootprintCollector:
             tick_width_usd=tick,
             imbalance_ratio=self.cfg.footprint.imbalance_ratio,
             min_level_btc=self.cfg.footprint.min_level_btc,
+            min_imb_btc=min_imb,
             stack_min_levels=self.cfg.footprint.stack_min_levels,
+            staleness_threshold_seconds=self.cfg.feeds.staleness_threshold_seconds,
             coverage_status=cov,
             minutes_in_memory=len(mins_list),
             trades_in_window=len(self._trades),
             bar_count=len(bars),
             generated_at=DualTimestamp.model_validate(dual_timestamp(ref)),
             bars=bars,
+            session_stacked_zones=session_zones,
         )
 
     def archive_envelope(
@@ -363,16 +374,19 @@ class FootprintCollector:
         ref = utc_now_ms()
         mins_list = self.archive.read_minute_buckets(date_utc)
         tick = float(tick_width_usd or self.cfg.footprint.default_ticks.get(timeframe, 10.0))
-        bars = rollup_footprint_bars(
+        min_imb = self.cfg.footprint.min_imb_for_tf(timeframe)
+        bars, session_zones = rollup_footprint_session(
             mins_list,
             timeframe=timeframe,
             tick_width_usd=tick,
             bars_limit=bars_limit,
             imbalance_ratio=self.cfg.footprint.imbalance_ratio,
             min_level_btc=self.cfg.footprint.min_level_btc,
+            min_imb_btc=min_imb,
             stack_min_levels=self.cfg.footprint.stack_min_levels,
             thin_bin_max_btc=self.cfg.footprint.thin_bin_max_btc,
             base_tick_usd=self.cfg.footprint.base_tick_usd,
+            exclude_partial_stacks=True,
             now_ms=ref,
         )
         return FootprintEnvelope(
@@ -386,13 +400,16 @@ class FootprintCollector:
             tick_width_usd=tick,
             imbalance_ratio=self.cfg.footprint.imbalance_ratio,
             min_level_btc=self.cfg.footprint.min_level_btc,
+            min_imb_btc=min_imb,
             stack_min_levels=self.cfg.footprint.stack_min_levels,
+            staleness_threshold_seconds=self.cfg.feeds.staleness_threshold_seconds,
             coverage_status=f"archive:{date_utc}" if bars else "empty",
             minutes_in_memory=len(mins_list),
             trades_in_window=sum(m.trade_count for m in mins_list),
             bar_count=len(bars),
             generated_at=DualTimestamp.model_validate(dual_timestamp(ref)),
             bars=bars,
+            session_stacked_zones=session_zones,
         )
 
     def health(self, now_ms: int | None = None) -> HealthStatus:
@@ -413,6 +430,7 @@ class FootprintCollector:
             symbol=self.cfg.service.symbol,
             vendor=self.cfg.service.vendor,
             transport_state=tstate,
+            staleness_threshold_seconds=self.cfg.feeds.staleness_threshold_seconds,
             ws_connected=self._ws_connected,
             ws_url_active=self._ws_url_active,
             rest_base_active=self._rest_base_active,

@@ -1,8 +1,8 @@
-# M2: BTC Footprint Hub — Architecture & Protocol Paper (`m2_btc_footprint_v1` v1.1)
+# M2: BTC Footprint Hub — Architecture & Protocol Paper (`m2_btc_footprint_v1` v1.2)
 
 ## Abstract
 
-**M2: BTC Footprint Hub** (`btc-m2-footprint-hub` v`1.1.0`, repository `M2-btc-footprint-hub`) is a standalone, zero-API-key, strictly neutral real-time **Binance Spot `BTCUSDT` Footprint platform**. It solves the fundamental cadence mismatch between slow hourly market-structure hubs (such as `M1`) and fast executed order-flow Footprints by consuming a single live `btcusdt@aggTrade` WebSocket stream, recording completed **`1m` `$5`-resolution base buckets** in UTC-partitioned JSONL (`data/footprint_1m/YYYY-MM-DD.jsonl`), and rolling them up additively in milliseconds into **`1m ($5)`**, **`5m ($10)`**, **`15m ($25)`**, **`30m ($25)`**, and **`1h ($50)`**. All telemetry enforces strict lexical neutrality (`neutrality.py`) and dual **`UTC` / `SGT (UTC+8)`** timestamp pinning (`time_utils.py`).
+**M2: BTC Footprint Hub** (`btc-m2-footprint-hub` v`1.2.0`, repository `M2-btc-footprint-hub`) is a standalone, zero-API-key, strictly neutral real-time **Binance Spot `BTCUSDT` Footprint platform**. It solves the fundamental cadence mismatch between slow hourly market-structure hubs (such as `M1`) and fast executed order-flow Footprints by consuming a single live `btcusdt@aggTrade` WebSocket stream, recording completed **`1m` `$5`-resolution base buckets** in UTC-partitioned JSONL (`data/footprint_1m/YYYY-MM-DD.jsonl`), and rolling them up additively in milliseconds into **`1m ($5)`**, **`5m ($10)`**, **`15m ($25)`**, **`30m ($25)`**, and **`1h ($50)`**. All telemetry enforces strict lexical neutrality (`neutrality.py`) and dual **`UTC` / `SGT (UTC+8)`** timestamp pinning (`time_utils.py`).
 
 ---
 
@@ -64,12 +64,12 @@ Default parameters (`config/m2.yaml`): `imbalance_ratio: 3.0`, `min_level_btc: 0
 
 For each sorted price bin `idx` within `[min_i, max_i]`, comparing against diagonal neighbors `prev_bid = bins[idx - 1][0]` and `next_ask = bins[idx + 1][1]`:
 
-- **`ask_dominant`:** requires `idx > min_i`, `ask_v >= min_level_btc`, AND either `(prev_bid == 0.0 and ask_v >= min_level_btc * 2.0 and ask_v > bid_v)` or `(prev_bid > 0.0 and ask_v >= prev_bid * imbalance_ratio)`.
-- **`bid_dominant`:** requires `idx < max_i`, `bid_v >= min_level_btc`, AND either `(next_ask == 0.0 and bid_v >= min_level_btc * 2.0 and bid_v > ask_v)` or `(next_ask > 0.0 and bid_v >= next_ask * imbalance_ratio)`.
+- **`ask_imb` (bool):** requires `idx > min_i`, `ask_v >= min_imb_btc`, AND either `(prev_bid == 0.0 and ask_v > bid_v)` or `(prev_bid > 0.0 and ask_v >= prev_bid * imbalance_ratio)`.
+- **`bid_imb` (bool):** requires `idx < max_i`, `bid_v >= min_imb_btc`, AND either `(next_ask == 0.0 and bid_v > ask_v)` or `(next_ask > 0.0 and bid_v >= next_ask * imbalance_ratio)`.
+- **Independent Side Flags & Per-TF Floor (v1.2):** `bid_imb` and `ask_imb` evaluate independently so thick bins exceeding `3.0x` on both diagonals emit `bid_imb=True, ask_imb=True` (derived `imbalance_flag="dual_dominant"`) without canceling contiguous stacks. Default `min_imb_btc_by_tf`: `1m=0.5`, `5m=1.5`, `15m=2.5`, `30m=3.0`, `1h=5.0 BTC`.
 - **Edge-Bin Safety:** Requiring `idx > min_i` / `idx < max_i` prevents top and bottom boundary bins from firing false diagonal imbalances against non-existent out-of-bar bins; requiring `ask_v > bid_v` / `bid_v > ask_v` guards zero-volume interior neighbors.
-- **Tie Handling:** If both flags evaluate true simultaneously, `imbalance_flag` stays `"none"`.
+- **Persistent Mitigation-Aware Stacked Zones (v1.2):** `rollup_footprint_session()` scans contiguous `>= 3`-bin runs across the full in-RAM/archived session (not just the visible `bars_limit` viewport), excludes `PARTIAL` and `FORMING` bars by default, and transitions `ACTIVE` → `MITIGATED` once a subsequent bar trades fully through (`ask_dominant`: `low_usd <= lo_usd`; `bid_dominant`: `high_usd >= hi_usd`).
 - **Timeframe Scope (`imbalance_scope_for_tf`):** `"primary"` for `1m`, `5m`, `15m`; `"attenuated_two_way"` for `30m`, `1h` (because two-way rotation over 30–60 minutes fills both sides repeatedly and washes out 3:1 diagonal ratios).
-- **Stacked Imbalances:** `_find_stacks()` identifies contiguous price runs of length `>= 3` sharing the same dominance flag.
 
 ### 3.4 bPOC, Value Area, Thin Bins & Unfinished Auctions
 - **`bPOC`:** Bin index maximizing `bid_exec_btc + ask_exec_btc`; midpoint `bpoc_usd = (poc_idx + 0.5) * tick_width_usd`. Tracks `bpoc_rel_pos` (`0.0` at low to `1.0` at high), `bpoc_concentration_pct`, and bar-over-bar `bpoc_shift_usd` / `bpoc_shift_bins`.
@@ -81,8 +81,8 @@ For each sorted price bin `idx` within `[min_i, max_i]`, comparing against diago
 
 ## 4. Data Contract, Neutrality & Time Standards
 
-- **Schema:** `m2_btc_footprint_v1` v`1.1` (`src/btc_m2_footprint/models.py`).
-- **Core Pydantic v2 Models:** `DualTimestamp`, `AggTrade`, `BaseMinuteBucket`, `PriceLevelRow`, `StackedImbalance`, `FootprintBar`, `FootprintEnvelope`, `HealthStatus`.
+- **Schema:** `m2_btc_footprint_v1` v`1.2` (`src/btc_m2_footprint/models.py`).
+- **Core Pydantic v2 Models:** `DualTimestamp`, `AggTrade`, `BaseMinuteBucket` (with optional native extreme volumes), `PriceLevelRow` (`bid_imb`, `ask_imb`, derived `imbalance_flag`), `StackedImbalance`, `SessionStackedZone` (`ACTIVE` | `MITIGATED`), `FootprintBar` (`closed_minutes`, `live_minutes`, `coverage_label`, nullable `unfinished_high`/`unfinished_low`), `FootprintEnvelope`, `HealthStatus`.
 - **Forbidden Neutrality Regex (`neutrality.py`):**
   `\b(buy|sell|bullish|bearish|verdict|signal|long_buildup|short_buildup|accumulate|distribute)\b` (case-insensitive), recursively scanning all dictionary keys, string values, lists, and rendered Markdown.
 - **Timezone Module (`time_utils.py`):** Pins `UTC = timezone.utc` and `SGT = timezone(timedelta(hours=8), name="SGT")`. `dual_timestamp()` outputs `utc`, `sgt`, `epoch_ms`, and `display` (`YYYY-MM-DD HH:MM:SS UTC | YYYY-MM-DD HH:MM:SS SGT`).

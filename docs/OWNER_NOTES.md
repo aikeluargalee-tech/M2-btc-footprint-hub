@@ -1,6 +1,6 @@
 # M2 Owner Notes & Reminders
 
-Keep this file handy as a quick, plain-English checklist of how to operate **M2 (`M2-btc-footprint-hub` V1.1)** day-to-day and what honest status flags to expect.
+Keep this file handy as a quick, plain-English checklist of how to operate **M2 (`M2-btc-footprint-hub` V1.2)** day-to-day and what honest status flags to expect.
 
 ## 1. Quick Reference URLs & Paths
 
@@ -55,8 +55,11 @@ M2 records **once** at `1m` `$5` base resolution and rolls up additively in mill
 | **`30m`** | `$25` | `attenuated_two_way` | Auction rotation: `bar_val`–`bar_vah` shift, `bPOC` migration |
 | **`1h`** | `$50` | `attenuated_two_way` | Delta-split mini Volume Profile: **`1H bPOC`**, net delta per level (`ask_exec_btc - bid_exec_btc`), bar VA, and Delta Finish |
 
-- **UI View Toggle:** Switch between **`Bid × Ask`** (classic two-column Footprint ladder) and **`Net Delta | Vol`** (delta-split mini profile per price bin) with heat shading and bottom telemetry strip.
-- **Copy Packet Button:** Calls `GET /api/packet?tf=...&format=md` (monotonic `pack_no`, dual `UTC` & `SGT (UTC+8)` timestamps, strictly neutral summary table + stacked imbalances + latest bar ladder).
+- **Shared-Y-Axis Footprint Strip (V1.2):** All visible bars align horizontally on one unified right-side price rail (`max_high` → `min_low`) with compact telemetry footers (`Vol`, `Δ / Δ%`, `Δ Min/Max`, `Δ Fin`, `bPOC`, `Conc/Rel`, `CVD`, `Thin/Unf`, `Imb A/B`) and subtle horizontal overlays for `ACTIVE` unmitigated stacked zones.
+- **Independent `bid_imb` / `ask_imb` + Per-TF Volume Floor (V1.2):** Both sides of the same row can highlight simultaneously (`B+A` in Markdown, `"dual_dominant"` in derived JSON `imbalance_flag`) instead of canceling to `none`, and thin wick dust is blocked by `min_imb_btc_by_tf` (`1m: 0.5`, `5m: 1.5`, `15m: 2.5`, `30m: 3.0`, `1h: 5.0 BTC`).
+- **Forming Coverage & Native-Tick `Unf H/L` (V1.2):** Forming bars display explicit `4/5 CLOSED + 1 LIVE` (never `5/5 COMPLETE` while open). `Unf H/L` evaluates at native exchange tick (`N/A` on legacy archived rows).
+- **UI View Toggle:** Switch between **`Bid × Ask`** (classic two-column Footprint ladder) and **`Net Delta | Vol`** (delta-split mini profile per price bin) with heat shading.
+- **Copy Packet Button:** Calls `GET /api/packet?tf=...&format=md` (schema `m2_btc_footprint_v1` v`1.2`, monotonic `pack_no`, dual `UTC` & `SGT (UTC+8)` timestamps, active/mitigated session zones, and latest bar ladder with `Imb (B/A)`).
 - **Edge-Bin Safety (fixed in `fa7bfc3`):** Top bin never fires false `bid_dominant` and bottom bin never fires false `ask_dominant`; zero-neighbor interior bins also require dominant side > same-level opposite side.
 
 ## 5. Honest Status Flags (Not Errors)

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
-  <title>M2 — BTC Footprint Hub V1.1</title>
+  <title>M2 — BTC Footprint Hub V1.2</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230ea5e9'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-size='14' font-family='Arial' font-weight='bold' fill='%230b0f17'%3EM2%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
@@ -13,7 +13,7 @@
     <div class="brand">
       <span class="badge-m2">M2</span>
       <div>
-        <h1>BTC Footprint Hub <span class="badge badge-accent">V1.1</span></h1>
+        <h1>BTC Footprint Hub <span class="badge badge-accent">V1.2</span></h1>
         <p class="subtitle">1M $5-BUCKET ROLLUP (1M · 5M · 15M · 30M · 1H) · NEUTRAL ORDER-FLOW · BINANCE VISION SPOT</p>
       </div>
     </div>
@@ -52,6 +52,7 @@
           <option value="4">4</option>
           <option value="6" selected>6</option>
           <option value="8">8</option>
+          <option value="12">12</option>
         </select>
       </label>
       <button id="btn-copy" class="btn btn-secondary" type="button">Copy Packet</button>
@@ -67,7 +68,9 @@
   <section class="health-bar mono">
     <div class="pills">
       <span id="pill-transport" class="badge">—</span>
+      <span id="pill-freshness" class="badge badge-neutral">FRESHNESS: —</span>
       <span id="pill-scope" class="badge badge-neutral">scope: —</span>
+      <span id="pill-floor" class="badge badge-neutral">floor: —</span>
       <span id="pill-coverage" class="badge badge-neutral">—</span>
       <span id="pill-mins">RAM: 0m</span>
       <span id="pill-archive">Archived 1m (UTC): 0</span>
@@ -80,14 +83,34 @@
     <div id="scope-banner" class="scope-banner hidden">
       Note: Over 30m/1H two-way rotation, diagonal 3:1 imbalances wash out. Auto-switched to <strong>Net Delta | Vol</strong> view — focus on <strong>bPOC</strong>, <strong>net delta per level</strong>, <strong>bar VA</strong>, and <strong>Delta Finish</strong>.
     </div>
+    <div id="stale-banner" class="stale-banner hidden"></div>
 
     <section class="panel">
-      <h2>Footprint Ladders</h2>
-      <div id="ladder-grid" class="ladder-grid"></div>
+      <div class="panel-head">
+        <h2>Shared-Y-Axis Footprint Strip</h2>
+        <div class="legend mono muted">
+          <span class="leg-item"><i class="sw sw-bid"></i><code>bid_imb</code></span>
+          <span class="leg-item"><i class="sw sw-ask"></i><code>ask_imb</code></span>
+          <span class="leg-item"><i class="sw sw-bpoc"></i><code>bPOC</code></span>
+          <span class="leg-item"><i class="sw sw-zone-ask"></i>Active Ask Zone</span>
+          <span class="leg-item"><i class="sw sw-zone-bid"></i>Active Bid Zone</span>
+        </div>
+      </div>
+      <div id="strip-note" class="strip-note mono muted hidden"></div>
+      <div class="fp-layout">
+        <div id="fp-strip-container" class="fp-strip-wrap"></div>
+        <!-- Reserved slot for Phase 3 Session Volume Profile rail (cPOC / pPOC / VAH / VAL) -->
+        <aside class="vp-rail-slot hidden" data-slot="session-vp-rail" aria-label="Future Session Volume Profile Rail"></aside>
+      </div>
     </section>
 
     <section class="panel">
-      <h2>Stacked Imbalances (Current Window)</h2>
+      <div class="panel-head">
+        <h2>Session Stacked Imbalances (Active &amp; Mitigated · PARTIAL/FORMING excluded)</h2>
+        <label class="toggle-inline mono muted">
+          <input id="chk-show-mitigated" type="checkbox" checked> Show MITIGATED
+        </label>
+      </div>
       <ul id="stack-list" class="stack-list mono"></ul>
     </section>
   </main>

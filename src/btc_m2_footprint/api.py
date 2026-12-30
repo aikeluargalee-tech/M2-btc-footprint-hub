@@ -1,4 +1,4 @@
-"""FastAPI HTTP/WebSocket server for M2 BTC Footprint Hub V1.1."""
+"""FastAPI HTTP/WebSocket server for M2 BTC Footprint Hub V1.2."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def create_app(cfg: M2Config | None = None, offline: bool = False, start_collect
         if start_collector:
             await collector.stop()
 
-    app = FastAPI(title="M2 BTC Footprint Hub", version="1.1.0", lifespan=lifespan)
+    app = FastAPI(title="M2 BTC Footprint Hub", version="1.2.0", lifespan=lifespan)
     app.state.collector = collector
 
     if web_dir.exists():

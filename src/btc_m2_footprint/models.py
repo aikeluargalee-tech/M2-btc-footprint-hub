@@ -1,4 +1,4 @@
-"""Strict Pydantic v2 neutral models for M2 BTC Footprint Hub V1.1."""
+"""Strict Pydantic v2 neutral models for M2 BTC Footprint Hub V1.2."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ TransportState = Literal["LIVE_WS", "REST_POLL", "PARTIAL_CAPPED", "RECONNECTING
 BarState = Literal["CLOSED", "FORMING"]
 CoverageState = Literal["COMPLETE", "PARTIAL"]
 ImbalanceScope = Literal["primary", "attenuated_two_way"]
-DominanceFlag = Literal["none", "ask_dominant", "bid_dominant"]
+DominanceFlag = Literal["none", "ask_dominant", "bid_dominant", "dual_dominant"]
+ZoneState = Literal["ACTIVE", "MITIGATED"]
 TimeframeType = Literal["1m", "5m", "15m", "30m", "1h"]
 
 
@@ -47,6 +48,11 @@ class BaseMinuteBucket(BaseModel):
     delta_btc: float
     delta_min_btc: float
     delta_max_btc: float
+    # Optional native exchange-tick extreme volumes (None on legacy archived JSONL rows -> fail-closed N/A)
+    high_bid_btc: float | None = None
+    high_ask_btc: float | None = None
+    low_bid_btc: float | None = None
+    low_ask_btc: float | None = None
     # Key = str(bin_index), value = [bid_exec_btc, ask_exec_btc]
     bins: dict[str, list[float]] = Field(default_factory=dict)
 
@@ -58,6 +64,8 @@ class PriceLevelRow(BaseModel):
     ask_exec_btc: float
     total_btc: float
     delta_btc: float
+    bid_imb: bool = False
+    ask_imb: bool = False
     imbalance_flag: DominanceFlag = "none"
     is_bpoc: bool = False
 
@@ -70,12 +78,31 @@ class StackedImbalance(BaseModel):
     total_btc: float
 
 
+class SessionStackedZone(BaseModel):
+    side: Literal["ask_dominant", "bid_dominant"]
+    lo_usd: float
+    hi_usd: float
+    stack_len: int
+    total_btc: float
+    state: ZoneState = "ACTIVE"
+    from_partial: bool = False
+    origin_open_ms: int
+    origin_open_utc: str
+    origin_open_sgt: str
+    mitigated_at_ms: int | None = None
+    mitigated_at_utc: str | None = None
+    mitigated_at_sgt: str | None = None
+
+
 class FootprintBar(BaseModel):
     timeframe: TimeframeType
     bar_state: BarState
     minutes_covered: int = 1
     expected_minutes: int = 1
+    closed_minutes: int = 0
+    live_minutes: int = 0
     bar_coverage_state: CoverageState = "COMPLETE"
+    coverage_label: str = ""
     diagonal_imbalance_scope: ImbalanceScope = "primary"
     open_ms: int
     close_ms: int
@@ -112,14 +139,14 @@ class FootprintBar(BaseModel):
     max_bid_stack: int
     thin_bins_count: int = 0
     stacked_imbalances: list[StackedImbalance] = Field(default_factory=list)
-    unfinished_high: bool
-    unfinished_low: bool
+    unfinished_high: bool | None = None
+    unfinished_low: bool | None = None
     levels: list[PriceLevelRow] = Field(default_factory=list)
 
 
 class FootprintEnvelope(BaseModel):
     schema_name: str = "m2_btc_footprint_v1"
-    schema_version: str = "1.1"
+    schema_version: str = "1.2"
     pack_no: int = 0
     symbol: str = "BTCUSDT"
     vendor: str = "BINANCE_VISION_SPOT"
@@ -130,22 +157,26 @@ class FootprintEnvelope(BaseModel):
     tick_width_usd: float = 10.0
     imbalance_ratio: float = 3.0
     min_level_btc: float = 0.25
+    min_imb_btc: float = 1.5
     stack_min_levels: int = 3
+    staleness_threshold_seconds: int = 120
     coverage_status: str = "empty"
     minutes_in_memory: int = 0
     trades_in_window: int = 0
     bar_count: int = 0
     generated_at: DualTimestamp = Field(default_factory=DualTimestamp)
     bars: list[FootprintBar] = Field(default_factory=list)
+    session_stacked_zones: list[SessionStackedZone] = Field(default_factory=list)
 
 
 class HealthStatus(BaseModel):
     service: str = "M2 BTC Footprint Hub"
-    version: str = "1.1.0"
+    version: str = "1.2.0"
     status: Literal["OK", "DEGRADED", "STALE", "OFFLINE"] = "STALE"
     symbol: str = "BTCUSDT"
     vendor: str = "BINANCE_VISION_SPOT"
     transport_state: TransportState = "RECONNECTING"
+    staleness_threshold_seconds: int = 120
     ws_connected: bool = False
     ws_url_active: str | None = None
     rest_base_active: str | None = None
